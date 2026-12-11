@@ -1,0 +1,4 @@
+# dm-check 不依赖任何其它 skill、宿主插件或 MCP 服务；其它环境可忽略本文件。
+# 外部运行时要求见 references/setup.md：Node.js + Playwright(chromium) + mp-darkmode dist 产物。
+skills: []
+mcp: []

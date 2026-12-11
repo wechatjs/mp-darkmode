@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>mp-darkmode convertBg 优化记录（2026-11）</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #24292f; --muted: #57606a; --border: #d0d7de;
+    --code-bg: #f6f8fa; --accent: #0969da; --th-bg: #f6f8fa;
+    --note-bg: #fff8e6; --note-border: #f0c36d; --ok-bg: #e6f6ec; --ok-border: #51b36a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #191919; --fg: rgba(255,255,255,0.85); --muted: rgba(255,255,255,0.55);
+      --border: #30363d; --code-bg: #22272e; --accent: #58a6ff; --th-bg: #22272e;
+      --note-bg: #2d2a1e; --note-border: #6b5a2e; --ok-bg: #1b2d22; --ok-border: #2e6b40;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0; background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    line-height: 1.7; font-size: 15px;
+  }
+  .layout { display: flex; max-width: 1240px; margin: 0 auto; }
+  nav.toc {
+    position: sticky; top: 0; align-self: flex-start; width: 250px; max-height: 100vh; overflow-y: auto;
+    padding: 24px 16px; border-right: 1px solid var(--border); font-size: 13px;
+  }
+  nav.toc h2 { font-size: 13px; text-transform: uppercase; color: var(--muted); letter-spacing: .5px; margin: 0 0 12px; }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: toc; }
+  nav.toc li { margin: 4px 0; counter-increment: toc; }
+  nav.toc li::before { content: counter(toc) ". "; color: var(--muted); }
+  nav.toc a { color: var(--muted); text-decoration: none; }
+  nav.toc a:hover { color: var(--accent); }
+  main { flex: 1; min-width: 0; padding: 32px 40px; }
+  h1 { font-size: 28px; border-bottom: 2px solid var(--border); padding-bottom: 12px; margin-top: 0; }
+  h2 { font-size: 22px; margin-top: 40px; border-bottom: 1px solid var(--border); padding-bottom: 6px; scroll-margin-top: 16px; }
+  h3 { font-size: 17px; margin-top: 28px; scroll-margin-top: 16px; }
+  code { background: var(--code-bg); padding: 2px 6px; border-radius: 4px; font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 13px; }
+  pre { background: var(--code-bg); padding: 16px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }
+  pre code { background: none; padding: 0; font-size: 13px; line-height: 1.5; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; vertical-align: top; }
+  th { background: var(--th-bg); font-weight: 600; }
+  a { color: var(--accent); }
+  .note { background: var(--note-bg); border-left: 4px solid var(--note-border); padding: 12px 16px; border-radius: 0 6px 6px 0; margin: 16px 0; }
+  .ok { background: var(--ok-bg); border-left: 4px solid var(--ok-border); padding: 12px 16px; border-radius: 0 6px 6px 0; margin: 16px 0; }
+  .muted { color: var(--muted); }
+  .badge { display: inline-block; background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 8px; font-size: 12px; color: var(--muted); }
+  ul.tight li { margin: 4px 0; }
+  header.meta { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+  .summary { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin: 24px 0; }
+  footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .tag-a { color: #1a7f37; font-weight: 600; }
+  .tag-b { color: #9a6700; font-weight: 600; }
+  .tag-c { color: #0969da; font-weight: 600; }
+  .tag-d { color: #cf222e; font-weight: 600; }
+  @media (prefers-color-scheme: dark) {
+    .tag-a { color: #3fb950; } .tag-b { color: #d29922; }
+    .tag-c { color: #58a6ff; } .tag-d { color: #f85149; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav class="toc">
+    <h2>目录</h2>
+    <ol>
+      <li><a href="#background">背景与目标</a></li>
+      <li><a href="#secondfast">秒开场景与 convertBg</a></li>
+      <li><a href="#method">测量口径与环境</a></li>
+      <li><a href="#rootcause">根因剖析</a></li>
+      <li><a href="#opt1">优化一：NormalFlow 识别</a></li>
+      <li><a href="#demo">优化二：demo 传参修正</a></li>
+      <li><a href="#opt2">优化三：pending 区</a></li>
+      <li><a href="#opt3">优化四：Map 索引</a></li>
+      <li><a href="#data">完整数据链</a></li>
+      <li><a href="#verify">正确性验证与回归基准</a></li>
+      <li><a href="#pitfalls">方案取舍与踩坑</a></li>
+      <li><a href="#state">提交与工作区状态</a></li>
+      <li><a href="#scripts">复现实验脚本清单</a></li>
+      <li><a href="#summary">一句话总结</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <header class="meta">AI 记录的性能优化过程资料 · docs/ai/convertbg-optimization.html · 2026-11-30</header>
+    <h1>mp-darkmode convertBg 优化记录</h1>
+    <p class="muted">记录 2026-11 下旬一轮针对秒开场景 <code>convertBg</code> 的完整排查与优化：从复现真实秒开流程开始，定位到 <code>tnQueue.update</code> 的 className 线性扫描，依次落地「NormalFlow 识别 / demo 传参修正 / pending 区队首连续段 / Map 索引」四步，之后又做了收尾三条（顺序互换 + 返回值、无背景跳过 update、删死 getter）与一轮命名 / API 整理。本文保留全部测量口径、阶段产物、方案取舍、原始数据和踩坑记录，供后续复查。相关：算法总览与 §12 延迟队列时序见 <a href="architecture.html">architecture.html</a>；另一轮颜色库性能回归记录见 <a href="performance-optimization.html">performance-optimization.html</a>。</p>
+
+    <div class="summary">
+      <strong>结论速览</strong>
+      <ul class="tight">
+        <li>统一场景（当前 demo、本地列秒开、140 次 <code>convertBg</code>、8028 节点、3 次中位数）：主链 <span class="num">1909.4ms → 122.3ms（−93.6%）</span>；收尾三条后最终态约 <span class="num">126ms</span>（与主链末段在噪声范围内持平，额外收益体现在无背景文章上，见 <a href="#data">§9.5</a>）。</li>
+        <li>class 相关操作 <span class="num">2058 万 → 1.6 万（−99.9%）</span>；<code>tnQueue.update</code> <span class="num">1618.7 → 2.0ms</span>。</li>
+        <li>栈 <span class="num">171 → 91</span>（−46.8%）、队列 <span class="num">4615 → 2855</span>（−38.1%）；剩余未重绑项 <span class="num">270 → 0</span>。</li>
+        <li><strong>优化前的根因</strong>是 <code>update()</code> 每批 O(队列 × 本批节点) 且分批反复扫的 className 匹配（2058 万次）；<strong>优化后瓶颈已转移</strong>到 <code>contains</code> 里的 <code>getBoundingClientRect</code>（8277 次 / 112.4ms，见 <a href="#data">§9.3</a>）。</li>
+        <li><strong>A→B 不是纯性能改造</strong>：<code>isDirectBg</code> 命中的背景改为 run 阶段就地处理，去掉了 ③ 对这类子树的二次重算，CSS 长度 114 万 → 48 万。以 H5 为第三方参照，约 476 处 computed 差异里 463 处新版本等于 H5、旧版本 0 处，属向好的语义修正。</li>
+        <li><strong>B→C→D 是纯性能优化</strong>：全程 computed 0 差异、CSS 逐字节一致、规则差 0/0、validate 68、角标 68、无 <code>pageerror</code>。</li>
+        <li><strong>收尾三条（§9.5）</strong>：<code>getClass</code> 解析再降 <span class="num">15,916 → 8,129 次（−49%）</span>、<code>bgStack.update</code> <span class="num">2.7 → 0.3ms</span>；纯文字无背景文章 <span class="num">0.8 → 0.3ms / 2.6 → 1.1ms（−62% / −58%）</span>。命名整理（§9.6）是纯重构，耗时不变。</li>
+        <li>剩余约 108ms 里，<strong>98ms 是 <code>contains</code> 的矩形相交判断</strong>（主要是 <code>getBoundingClientRect</code>），③ 子树重算仅 <span class="num">8.6ms</span>；<code>rectsOverlap</code> 本身只调 3593 次，<code>contains</code> 调用时栈内平均仅 1.3 项。</li>
+        <li>全部改动<strong>未提交</strong>，见 <a href="#state">§12</a>。</li>
+      </ul>
+    </div>
+
+    <section id="background">
+      <h2>一、背景与目标</h2>
+      <p>秒开（内容在内存里离屏创建、<code>run</code> 后再 clone 分批 append）是本项目 <code>delayBgJudge = true</code> 的主要使用场景。实测本地列跑完 70 个 case 的分批渲染，<code>convertBg</code> 累计接近 2 秒，而离屏 <code>run</code> 只要约 70ms。目标是定位这一段的瓶颈并在不改变输出的前提下降低耗时。</p>
+      <p>本轮讨论中有两次重要的认知修正，值得留档：</p>
+      <ol class="tight">
+        <li><strong>「③ 不能省」的误判</strong>：最初用一个 DOM 直接跑 <code>run</code> + <code>convertBg</code> 做实验，没有「离屏 → clone → 分批 append」这一步，于是得出「重置子树继承属性并重新 <code>convert</code> 是必需的、<code>_directStack</code> 去不掉」的结论（当时数据：CSS −58%、computed 61 处差异）。用户澄清秒开真实机制后，结论按场景重新修正。</li>
+        <li><strong>「③ 用来补 expando」的误判</strong>：<code>cloneNode(true)</code> 不复制挂在 JS 属性上的 expando，早期 demo 因此出现 case 8 白字变灰（<code>color: #989898</code>）。但秒开实际会用 <code>Object.getOwnPropertyNames(node)</code> 把自有属性逐个复制到 twin，所以 expando 随 clone 过去，③ 不承担「补 expando」的职责；demo 对齐真实做法后白字恢复正常。</li>
+      </ol>
+      <p>这两次修正把讨论方向从「保住 ③」转到「把能静态证明必定重叠的背景在 run 阶段做完」，才有了后面的四步优化。</p>
+    </section>
+
+    <section id="secondfast">
+      <h2>二、秒开场景与 convertBg 的定位</h2>
+      <h3>2.1 真实流程</h3>
+      <pre class="diagram"><code>1) 离屏：在内存里创建 DOM（不 append 到 document），init({ delayBgJudge: true, container }) 后跑 run
+   —— 此时 getBoundingClientRect 无意义，位置判断必须推迟
+2) 分批：把离屏 DOM clone 后分批 append 到 document
+   —— clone 后必须用 Object.getOwnPropertyNames 把 expando 逐项复制，否则新 DOM 上 expando 全空
+3) 每批 append 完调一次 convertBg(nodes)
+   —— 用 className 把 clone 后的新 DOM update 到背景堆栈 / 文字队列
+   —— 再执行 contains 等需要 UI 的判断，以及 ③（重置子树继承属性 + 逐个重新 sdk.convert）</code></pre>
+      <p>当前 <code>convertBg(nodes)</code> 在 <code>config.container !== null</code> 时做两件事：按 <code>!bgStack.length</code> 走 <code>tnQueue.clear()</code> 跳过重绑，或 <code>bgStack.update(tnQueue.update(nodes, bgStack.prefix))</code> 嵌套完成两侧重绑；然后调 <code>switchToDarkmode(mql, { force: true, type: 'bg' })</code>，其中 <code>tnQueue.forEach(text)</code> 对每个文字调 <code>bgStack.contains(text, cb)</code>，命中时输出背景补色 CSS、执行回调写 expando，并做 ③。<code>_els</code> 的清空已前移到 <code>run()</code> 末尾的 Light Mode 分支：无 container 时 <code>delay()</code> 把引用搬进 <code>_delayEls</code> 复用；有 container 时 <code>set([])</code> 废弃离屏引用，切深色时 mql 回调走 <code>type:'dom'</code>，<code>get()</code> 在 <code>_els</code> / <code>_delayEls</code> 均为空时会从 <code>config.container</code> 重取页面实际节点。清空不放在这里，是因为业务方可能只 <code>run()</code> 就切了深浅色。早期版本开头是 <code>domUtils.set(nodes)</code>（覆盖、只留最后一批节点引用），2026-12-01 整行删除（见 <a href="#data">§9.8</a>）；2026-12-02 对照后定为在 container 分支清空 <code>_els</code> 走 container 兜底：全量转换生效，也不会让 DOM 引用常驻，业务侧跑完仍可照常调 <code>clear()</code>；2026-12-03 再把清空点前移到 <code>run()</code> 末尾，<code>convertBg</code> 不再兼职。</p>
+      <p><strong>为什么必须清空而不是 <code>set(nodes)</code></strong>：秒开每批 append 后调一次 <code>convertBg</code>，<code>set(nodes)</code> 会把主节点列表覆盖成本批节点；浅色启动后系统切深色时，mql 回调的 <code>type:'dom'</code> 只遍历 <code>domUtils.get()</code> 拿到的那批节点，于是<strong>只有最后一批 clone 会被打上 <code>js_darkmode__N</code> class，前面的 case 一个都没有</strong>（实测前 10 个 case 新增 0 个 class、最后 10 个约 540 个）。这是两版秒开路径<strong>共有的历史 bug</strong>，不是本仓库独有：锁定的旧版 <code>mp-darkmode-online</code> 的 <code>convertBg</code> 里仍是 <code>domUtils.set(nodes)</code>，双秒开实测 605 规则 / 541 匹配；本仓库 2026-12-01 删掉那行后更糟（1195 规则 / 17 匹配）。H5 路径不调用 <code>convertBg</code>，浅色启动走 <code>domUtils.delay()</code> → <code>_delayEls</code> 全量，两版都正常（1252/1098 与 1221/1080）。清空 <code>_els</code> 后 <code>get()</code> 从 <code>config.container</code> 重取全部页面节点，才与 H5 一致。</p>
+      <div class="note"><strong>关键性质</strong>：<code>contains</code> 的回调不使用 <code>text</code>，判断语义只是「背景区域内是否存在任意文字」。一个背景只要有一个文字命中就 <code>splice</code> 出栈，因此队列里绝大多数文字是冗余触发源。</div>
+      <h3>2.2 demo 中的完整模拟</h3>
+      <p><code>test/modules/secondfast.ts</code> 实现了上述流程，通过 URL 参数切换：<code>fast=1</code> 只让本地列跑秒开，<code>online_fast=1</code> 只让 online 对比列跑，两个都给则两列都跑，<code>batch=N</code> 控制每批 case 数。统计挂在 <code>window.__SECONDFAST__</code> / <code>__SECONDFAST_ONLINE__</code>。online 列使用独立的 <code>mp-darkmode-online</code> npm 包，其耗时不随本仓库源码变化，是天然的对照组。</p>
+      <p><code>mode</code> 参数只映射算法配置里的 <code>mode</code>：不传或 <code>mode=dark</code> 为强制深色，<code>mode=light</code> 强制浅色，<code>mode=auto</code> 省略该配置、由 <code>prefers-color-scheme</code> 跟随设备（此时 demo 不调用 <code>clear()</code>，以保留媒体查询监听）。2026-12-02 起 H5 / 秒开不再由 <code>mode</code> 选择；本报告早期写作 <code>?mode=secondfast</code> 的 URL 等价于现在的 <code>?fast=1</code>。</p>
+    </section>
+
+    <section id="method">
+      <h2>三、测量口径与环境</h2>
+      <h3>3.1 统一场景</h3>
+      <p>为消除中途 demo 传参变化带来的口径差异，最终汇总把各阶段产物都在<strong>当前 demo</strong> 下重跑：<code>?fast=1</code>、本地列、8028 节点、<strong>140 次 <code>convertBg</code></strong>，每阶段 3 次取中位数。分段剖析为单次注入打点。</p>
+      <table>
+        <thead><tr><th>口径</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>早期 70 批</td><td>demo 未修传参时：每批只对 section 的 clone 调 <code>convertBg</code>，70 次。当时汇报的「2983.4 → 1881.7ms（−36.9%）」属此口径。</td></tr>
+          <tr><td>修传参后 140 批</td><td>title 与 section 的 clone 都参与，每批 <code>els</code> 更小，调用 140 次。<strong>两组内部各自可比，跨组不能直接相减</strong>。</td></tr>
+          <tr><td>阶段产物</td><td><code>/tmp/dm-case2/before-bg-gate.js</code>（A）、<code>/tmp/dm-case2/pending/before.js</code>（B）、<code>/tmp/dm-case2/mapidx/before.js</code>（C）、当前 <code>dist/darkmode.js</code>（D）。</td></tr>
+        </tbody>
+      </table>
+      <h3>3.2 打点方法</h3>
+      <p>全部通过向 dev bundle 注入临时代码完成，不改源码：替换 <code>function convertBg(nodes)</code> 函数体插入分段计时、包装单例方法累计耗时与调用数、在 className 比较前插计数、在 <code>convertBg</code> 首次调用时快照栈/队列长度。页面由 <code>demo.html</code> 复制并替换 <code>&lt;script src&gt;</code> 生成，跑完即删。</p>
+      <h3>3.3 固定 A/B</h3>
+      <p>每个阶段都用「改前产物 vs 改后产物」两份页面，对比 H5 / 秒开 / 两列秒开 / 仅 online 秒开四种 URL 下的全量 computed（9 个属性 × 8029 节点）、CSS 字符串与规则集合、<code>validate()</code>、角标、<code>__SECONDFAST__*</code> 统计和 <code>pageerror</code>；另跑文章回归 7 项、API 逐值、缓存边界、tsc / eslint / 构建一致性。</p>
+    </section>
+
+    <section id="rootcause">
+      <h2>四、根因剖析</h2>
+      <h3>4.1 分段计时（A 阶段，140 批累计 1951.8ms）</h3>
+      <table>
+        <thead><tr><th>阶段</th><th>耗时</th><th>占比</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>tnQueue.update</code></td><td><strong>1618.7ms</strong></td><td><strong>82.9%</strong></td><td>className 扫描 1994 万次</td></tr>
+          <tr><td><code>switchToDarkmode(bg)</code></td><td>275.2ms</td><td>14.1%</td><td><code>contains</code> 4615 次 / <code>sdk.convert</code> 14402 次（③）</td></tr>
+          <tr><td><code>bgStack.update</code></td><td>57.9ms</td><td>3.0%</td><td>className 扫描 64 万次</td></tr>
+        </tbody>
+      </table>
+      <h3>4.2 为什么慢</h3>
+      <pre class="diagram"><code>// 改造前 update：每个未 updated 的队列项，都线性扫一遍本批 els
+this._queue.forEach(item => {
+  if (!item.updated) {
+    Array.prototype.some.call(els, el => {
+      if (el.nodeType === 1 && getClass(el, true).indexOf(item.className) > -1) {
+        item.el = el; item.updated = true; return true;
+      }
+      return false;
+    });
+  }
+});</code></pre>
+      <ul class="tight">
+        <li>复杂度 <code>O(队列 × 本批节点)</code>，且每次比较都要 <code>classList.toString().split()</code> + 数组 <code>indexOf</code>。</li>
+        <li>秒开是分批的：每批 <code>els</code> 只含该批节点，未在本批命中的项保持 <code>updated=false</code>，<strong>下一批再原样扫一遍</strong>。4615 项 × 140 批 × 上百节点，堆成 2058 万次扫描。</li>
+        <li>不是 <code>getBoundingClientRect</code> 的问题：<code>contains</code> 全程只占 256ms，且 <code>rect</code> 已缓存到 <code>item.rect</code>。</li>
+      </ul>
+      <div class="ok"><strong>结论</strong>：重绑环节 <code>update()</code> 本身不能省（run 时 clone 还不存在），但复杂度可以从 O(队列 × 本批节点) 降到 O(队列 + 本批节点)。</div>
+    </section>
+
+    <section id="opt1">
+      <h2>五、优化一：NormalFlow 识别（必定重叠的背景就地处理）<span class="badge">已落地</span></h2>
+      <h3>5.1 核心判断</h3>
+      <p>背景图影响的是<strong>视觉覆盖区域</strong>，不一定是 DOM 子节点。但正常排版下，背景节点与其 DOM 后代文字<strong>必定矩形重叠</strong>，位置判断注定通过；背景节点<strong>之上</strong>的祖先异常（整体定位 / 变形）会让父子一起移动，不改变相对重叠。因此 <code>isDirectBg(el)</code> 只检查两件事：背景节点自身处于正常文档流；存在至少一个有文本的后代，且「文字 → 背景节点」之间（不含背景节点自身）的路径都处于正常文档流。</p>
+      <p><code>isNodeInFlow</code> 只读内联声明（<code>getStyle</code>，不读 computed）：<code>position</code> 只拦截 <code>absolute</code> / <code>fixed</code> / <code>sticky</code>（以及带非零偏移的 <code>relative</code>），另有负 margin、<code>transform</code>、<code>float</code>；其余取值（含 <code>inherit</code> / <code>initial</code> / <code>revert</code> 与未来新增值）按正常处理，避免误伤。SVG 后代在遍历时跳过。</p>
+      <h3>5.2 落地形态</h3>
+      <ul class="tight">
+        <li>判定收进 <code>bgStack.push</code>：命中时生成 <code>js_darkmode__bg__N</code> class、立即执行命中回调写补色 expando、返回补色 CSS 规则，<strong>不入任何栈</strong>；未命中才 <code>unshift</code> 入栈。</li>
+        <li><code>sdk.ts</code> 三处调用点统一成一行 <code>bgCss += bgStack.push(...)</code>，无分支、无 <code>onHit</code> 变量、无额外类型导出。</li>
+        <li><code>shouldQueueText</code> 用 FIFO <code>_directStack</code> 判定：按文档序遍历时 direct 背景的 DOM 子树是连续区间，只判断栈首是否 <code>contains(el)</code>，过期即出队，无需沿 <code>parentElement</code> 逐层查找（循环迭代 32315 → 1798，−94%）。H5 下不登记，避免累积节点引用。</li>
+        <li><code>isDirectBg</code> 的后代遍历改用 <code>TreeWalker</code> 惰性遍历、找到第一个合格文字即返回（访问节点 3209 → 404，−87%）。</li>
+        <li>清理：删掉不可达的入口 SVG 判断（171 次调用 0 次命中）、只写不读的 <code>DIRECT_BG_CLASS</code> 标记、合并 <code>isNormalFlow</code> 到 <code>isDirectBg</code> 并把单节点函数改名 <code>isNodeInFlow</code>。</li>
+      </ul>
+      <h3>5.3 数据与语义修正</h3>
+      <table>
+        <thead><tr><th>指标</th><th>改前</th><th>改后</th></tr></thead>
+        <tbody>
+          <tr><td>背景栈</td><td>171</td><td><strong>91</strong>（−80 / −46.8%）</td></tr>
+          <tr><td>文字队列</td><td>4615</td><td><strong>2855</strong>（−1760 / −38.1%）＝ SVG 排除 42 + direct 背景覆盖豁免 1718</td></tr>
+          <tr><td><code>convertBg</code> 累计（统一场景）</td><td>1909.4ms</td><td><strong>1152.3ms</strong>（−39.6%）</td></tr>
+          <tr><td>早期 70 批口径</td><td>2983.4ms</td><td>1881.7ms（−36.9%）；合计 3052.5 → 1956.5ms</td></tr>
+          <tr><td><code>run</code></td><td>69.1ms</td><td>74.8ms（+5.7ms，gate 判定开销）</td></tr>
+          <tr><td>H5 <code>cost</code></td><td>93ms</td><td>92ms（噪声内）</td></tr>
+        </tbody>
+      </table>
+      <div class="note"><strong>A→B 不是纯性能改造</strong>：CSS 长度 1,140,149 → 482,665（−58%），validate 62 → 68。差异来自 direct 背景不再经 ③ 二次重算，少了一批重复 CSS 规则。以 H5 作第三方参照验证：约 476 处 computed 差异里 <strong>463 处新版本 == H5、旧版本 0 处 == H5</strong>（典型：case 8 链接色旧版被压成 <code>rgb(25,25,25)</code>，新版 <code>rgb(125,144,169)</code>）。即这一步同时修正了 ③ 引入的偏差。<strong>B→C→D 才是纯性能优化</strong>，全程 computed 0 差异、CSS 逐字节一致。</div>
+      <h3>5.4 剩余项构成（解释「为什么长度还是大」）</h3>
+      <table>
+        <thead><tr><th>集合</th><th>构成</th></tr></thead>
+        <tbody>
+          <tr><td>入栈背景 91</td><td>自身非 NormalFlow <strong>3</strong>；自身正常但<strong>无 HTML 后代文字</strong> <strong>81</strong>（纯背景图/渐变装饰、空容器，可能被跨层叠文字覆盖）；文字路径异常 7。实测 90/91 最终真被 <code>contains</code> 命中处理，只有 1 项空转。</td></tr>
+          <tr><td>入队文字 2855</td><td>自身非 NormalFlow 180；自身 NormalFlow 但<strong>无法证明已被覆盖、保守保留</strong> 2675（93.7%）。</td></tr>
+          <tr><td>保守项实际价值</td><td>与任一背景矩形重叠 409（14.3%）、完全不重叠 2437、零矩形 9；交叉后 NormalFlow 且真重叠 362 / <strong>NormalFlow 且完全不重叠 2304（空转）</strong>。<code>contains</code> 2585 次调用里只有 <strong>15 次</strong>真的命中背景。</td></tr>
+        </tbody>
+      </table>
+      <p class="muted">「无法证明」不是逻辑缺陷，而是信息时机不对：跨层叠（按文字自身排版豁免会漏 525 个命中、57 个异常背景）、离屏无 rect、文档序后续背景未入栈，三者叠加使队列必须在信息不全的 run 阶段先建好。</p>
+    </section>
+
+    <section id="demo">
+      <h2>六、优化二：demo 传参修正（连续性前提）<span class="badge">已落地</span></h2>
+      <p>这一步不改算法，但它是 pending 方案成立的前提。原 demo 只有 <code>clone.classList.contains('mp_artical_style_section')</code> 时调 <code>convertBg</code>，且传的是 <code>clone.querySelectorAll('*')</code>（不含 clone 根）。结果 <strong>270 个队列项从未被重绑</strong>：138 个 DIV（title / section 根）、70 个 <code>case_no</code> SPAN、62 个「文章来源」A；它们卡在队首，导致「命中从队首开始」的假设完全不成立（0/70 批）。</p>
+      <p>改为每个 clone 都参与、并传 <code>own = [clone, ...clone.querySelectorAll('*')]</code> 后：</p>
+      <table>
+        <thead><tr><th>指标</th><th>改前</th><th>改后</th></tr></thead>
+        <tbody>
+          <tr><td>剩余未重绑队列项</td><td>270（全部 <code>updated=false</code>）</td><td><strong>0</strong></td></tr>
+          <tr><td>命中从队首(0)开始</td><td>0 / 70 批</td><td><strong>138 / 140 批</strong>；有间隙/不从 0 起 <strong>0 批</strong></td></tr>
+          <tr><td><code>convertBg</code> 调用 / 累计</td><td>70 次 / 1887ms</td><td>140 次 / <strong>1138ms（−40%）</strong>，队列项不再卡住使每批命中率提高</td></tr>
+          <tr><td>A/B</td><td colspan="2">H5 / 秒开 / 两列秒开 computed 0 差异、CSS 逐字节一致、规则差 0/0、validate 68</td></tr>
+        </tbody>
+      </table>
+      <p class="muted">注意 <code>batches</code> 统计仍是 70（按 case 分组），实际 <code>convertBg</code> 是 140 次。若要严格「每批 append 完调一次」，应把该批所有 clone 的 <code>own</code> 合并后调一次，但那会改变调用序列、需重跑 A/B，本轮未动。</p>
+    </section>
+
+    <section id="opt2">
+      <h2>七、优化三：pending 区 + 队首连续段<span class="badge">已落地</span></h2>
+      <h3>7.1 方案与前提</h3>
+      <p>用户提出利用分批的 DFS 特性：<code>convertBg</code> 按文档序推进，命中 <code>updated</code> 的项应该从队首连续到队尾。方案为：① 延迟模式下 <code>push</code> 先入 pending 区；② <code>update</code> 把命中的项移到正式区；③ <code>contains</code> 仍用正式区。</p>
+      <ul class="tight">
+        <li><strong>命名</strong>：pending 区用 <code>push</code> 保文档序，不是堆栈，故定为 <code>_pendingBgs</code> / <code>_pendingTexts</code>（不叫 <code>_tempStack</code>）。</li>
+        <li><strong>方向</strong>：文字移入 <code>_queue</code> 用 <code>push</code>（FIFO）；背景移入 <code>_stack</code> 仍用 <code>unshift</code>（LIFO），保持 <code>contains</code> 原有的「栈尾先出」顺序。</li>
+        <li><strong>不清空</strong>：正式区跨批累积，只有 <code>contains</code> 命中才 <code>splice</code> 移除。本批未命中但覆盖后续批次文字的背景必须留在栈里等后面触发。</li>
+        <li><strong>关键</strong>：单纯分离本身不省 <code>update</code>（原有 <code>updated</code> 短路已等价），收益来自「只消费 pending 队首连续段、遇到第一个未命中即停」。</li>
+        <li><code>reset()</code> 清 pending；H5 路径直接进正式区，行为不变。</li>
+      </ul>
+      <h3>7.2 数据</h3>
+      <table>
+        <thead><tr><th>指标</th><th>改前</th><th>改后</th></tr></thead>
+        <tbody>
+          <tr><td>class 操作次数</td><td>1405 万</td><td><strong>357 万</strong>（−74%）</td></tr>
+          <tr><td><code>tnQueue.update</code></td><td>993.6ms</td><td><strong>280.6ms</strong>（−72%）</td></tr>
+          <tr><td><code>bgStack.update</code></td><td>23.0ms</td><td>6.4ms</td></tr>
+          <tr><td><code>convertBg</code> 累计（统一场景）</td><td>1152.3ms</td><td><strong>424.1ms</strong>（−63.2%）</td></tr>
+          <tr><td>3 次中位（秒开 / 两列）</td><td>1164.9 / 1174.7ms</td><td>444.0 / 393.0ms（−61.9% / −66.5%）</td></tr>
+          <tr><td>最终 pending</td><td>—</td><td><code>_pendingBgs=0</code> / <code>_pendingTexts=0</code>；<code>_stack</code> 剩 1、队列 0，与改前一致</td></tr>
+        </tbody>
+      </table>
+      <p>A/B 全等价：computed 0 差异、CSS 逐字节一致、validate 68、角标 68、无 <code>pageerror</code>。online 列（独立包）耗时 ~980ms 不变。</p>
+    </section>
+
+    <section id="opt3">
+      <h2>八、优化四：Map 索引<span class="badge">已落地</span></h2>
+      <p>pending 方案后每批只检查队首一段，但段内每项仍要线性扫 <code>els</code>。最后一步把本批 <code>els</code> 只解析一次 class，建 <code>Map&lt;className, HTMLElement&gt;</code> 索引，队首项改成 O(1) 查找。</p>
+      <pre class="diagram"><code>update(els) {
+  const index = new Map();
+  for (const el of els) {
+    if (el.nodeType !== 1) continue;
+    for (const cls of getClass(el, true)) {
+      // 只索引本类前缀；!has 保留「取 els 中第一个匹配节点」的原语义
+      if (cls.indexOf(this.prefix) === 0 && !index.has(cls)) index.set(cls, el);
+    }
+  }
+  while (this._pendingTexts.length) {
+    const item = this._pendingTexts[0];
+    const found = index.get(item.className);
+    if (!found) break;
+    item.el = found; item.updated = true;
+    this._queue.push(item); this._pendingTexts.shift();
+  }
+}</code></pre>
+      <ul class="tight">
+        <li>继续走 <code>getClass(el, true)</code>，不绕过自定义 <code>getClass</code> 钩子契约（见 architecture.html §14）。</li>
+        <li>索引是 <code>update</code> 内局部变量，每批 <code>els</code> 不同，无需 <code>reset</code> 清理。</li>
+        <li><code>!index.has(cls)</code> 保留旧版 <code>some</code> / <code>for</code> 循环「第一个匹配即返回」的语义。</li>
+        <li><code>tnQueue.length</code> getter 一度改为 <code>_queue.length + _pendingTexts.length</code>；后经复查无任何调用点，2026-12-01 已删除（见 <a href="#data">§9.5</a>）。</li>
+      </ul>
+      <table>
+        <thead><tr><th>指标</th><th>改前</th><th>改后</th></tr></thead>
+        <tbody>
+          <tr><td><code>getClass</code> 解析次数</td><td>357 万</td><td><strong>15,916</strong>（−99.6%）</td></tr>
+          <tr><td><code>tnQueue.update</code></td><td>280.6ms</td><td><strong>2.0ms</strong>（−99.3%）</td></tr>
+          <tr><td><code>bgStack.update</code></td><td>6.4ms</td><td>2.7ms</td></tr>
+          <tr><td><code>convertBg</code> 累计（统一场景）</td><td>424.1ms</td><td><strong>122.3ms</strong>（−71.2%）</td></tr>
+          <tr><td>3 次中位（秒开 / 两列）</td><td>428.6 / 414.1ms</td><td>127.1 / 133.1ms（−70.3% / −67.9%）</td></tr>
+        </tbody>
+      </table>
+      <p class="muted">口径说明：A/B/C 的「class 操作」统计的是每次 className 比较，D 统计的是每个节点一次 <code>getClass</code> 解析；两者都是 class 相关操作次数，量级可比。</p>
+    </section>
+
+    <section id="data">
+      <h2>九、完整数据链</h2>
+      <h3>9.1 统一场景主表（3 次中位）</h3>
+      <table>
+        <thead><tr><th>阶段</th><th><code>convertBg</code></th><th><code>run</code></th><th>栈/队列</th><th>class 操作</th><th>CSS 长度</th><th>validate</th></tr></thead>
+        <tbody>
+          <tr><td><span class="tag-a">A</span> 改造前（无 gate）</td><td><strong>1909.4ms</strong></td><td>69.7ms</td><td>171 / 4615</td><td>2058 万</td><td>1,140,149</td><td>62</td></tr>
+          <tr><td><span class="tag-b">B</span> NormalFlow gate</td><td>1152.3ms</td><td>75.1ms</td><td>91 / 2855</td><td>1405 万</td><td>482,665</td><td>68</td></tr>
+          <tr><td><span class="tag-c">C</span> pending 方案</td><td>424.1ms</td><td>73.3ms</td><td>91 / 2855</td><td>357 万</td><td>482,665</td><td>68</td></tr>
+          <tr><td><span class="tag-d">D</span> Map 索引（当前）</td><td><strong>122.3ms</strong></td><td>74.2ms</td><td>91 / 2855</td><td><strong>1.6 万</strong></td><td>482,665</td><td>68</td></tr>
+        </tbody>
+      </table>
+      <p class="ok"><strong>累计：1909 → 122ms（−93.6%）</strong>；class 操作 2058 万 → 1.6 万（−99.9%）。D 阶段之后的收尾三条与最终态数据见 <a href="#data">§9.5 / §9.6</a>。</p>
+      <h3>9.2 分段剖析（单次打点）</h3>
+      <table>
+        <thead><tr><th>阶段</th><th>累计</th><th><code>bgStack.update</code></th><th><code>tnQueue.update</code></th><th><code>switchToDarkmode(bg)</code></th><th><code>contains</code> 调用</th><th><code>sdk.convert</code> 调用</th></tr></thead>
+        <tbody>
+          <tr><td><span class="tag-a">A</span></td><td>1951.8</td><td>57.9</td><td><strong>1618.7</strong></td><td>275.2</td><td>4615</td><td>14402</td></tr>
+          <tr><td><span class="tag-b">B</span></td><td>1150.7</td><td>23.0</td><td><strong>993.6</strong></td><td>134.0</td><td>2855</td><td>8186</td></tr>
+          <tr><td><span class="tag-c">C</span></td><td>394.5</td><td>6.4</td><td><strong>280.6</strong></td><td>107.5</td><td>2855</td><td>8186</td></tr>
+          <tr><td><span class="tag-d">D</span></td><td>112.6</td><td>2.7</td><td><strong>2.0</strong></td><td>107.9</td><td>2855</td><td>8186</td></tr>
+        </tbody>
+      </table>
+      <p><code>tnQueue.update</code> 1618.7 → 2.0ms（−99.9%）是全程最大头；<code>switchToDarkmode(bg)</code> 275 → 108ms 主要来自队列 4615 → 2855 让 <code>contains</code> 少了一半调用。</p>
+      <div class="note"><strong>口径修正（2026-11-30 复核）</strong>：上表 <code>sdk.convert 调用</code> 一列是方法包装的<strong>页面全量累计（含离屏 run 阶段）</strong>，不是 convertBg 内部；D 阶段 8186 次 = run 7958 次 + convertBg 内 228 次。同理早期剖析里的 <code>sdk.convert 约 78ms</code> 也含 run 阶段，不能当作 ③ 的开销。分段耗时四列与 <code>contains</code> 调用数则严格限定在 convertBg 执行期间。</div>
+      <h3>9.3 各环节耗时（Map 索引落地后、2026-12-01 三条改动前；仅统计 convertBg 执行期间）</h3>
+      <p>用注入标志 <code>inCb</code> 把方法累计限定在 <code>convertBg</code> 调用内，并把 <code>contains</code> 再拆成「矩形相交判断」与「命中回调（③）」两段。本地列秒开、140 次累计 <span class="num">118.0ms</span>：</p>
+      <table>
+        <thead><tr><th>环节</th><th>耗时</th><th>占比</th><th>调用次数</th></tr></thead>
+        <tbody>
+          <tr><td><code>domUtils.set</code></td><td>0.1ms</td><td>0.1%</td><td>140</td></tr>
+          <tr><td><code>bgStack.update</code></td><td>2.9ms</td><td>2.5%</td><td>140</td></tr>
+          <tr><td><code>tnQueue.update</code></td><td>2.9ms</td><td>2.5%</td><td>140</td></tr>
+          <tr><td><code>switchToDarkmode(type:'bg')</code></td><td><strong>112.1ms</strong></td><td><strong>95.0%</strong></td><td>140</td></tr>
+          <tr><td>└ <code>tnQueue.forEach</code>（含嵌套）</td><td>107.8ms</td><td>91.4%</td><td>140</td></tr>
+          <tr><td>&nbsp;&nbsp;└ <code>bgStack.contains</code>（含嵌套）</td><td>107.2ms</td><td>90.8%</td><td>2855</td></tr>
+          <tr><td>&nbsp;&nbsp;&nbsp;&nbsp;└ <strong>矩形相交判断</strong></td><td><strong>98.3ms</strong></td><td><strong>83.3%</strong></td><td>累计命中背景 90 项</td></tr>
+          <tr><td>&nbsp;&nbsp;&nbsp;&nbsp;└ <strong>命中回调（③）</strong></td><td><strong>8.6ms</strong></td><td>7.3%</td><td>90 项</td></tr>
+          <tr><td>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ <code>sdk.convert</code>（③ 内重算）</td><td>5.4ms</td><td>4.6%</td><td>228</td></tr>
+          <tr><td>其余 <code>cssUtils.addCss</code> / <code>genCss</code> / <code>writeStyle</code></td><td>约 1.8ms</td><td>1.5%</td><td>318 / 321 / 140</td></tr>
+        </tbody>
+      </table>
+      <p><strong>当前瓶颈已不是重绑，也不是 ③，而是 <code>contains</code> 里的「矩形判断」段（98.3ms / 83%）</strong>。进一步复核发现这段几乎全是 <code>getBoundingClientRect</code>：秒开场景 8277 次 / 112.4ms，而 <code>rectsOverlap</code> 仅调 3593 次、<code>contains</code> 调用时 <code>_stack</code> 平均只有 1.3 项；H5 模式 9783 次 rect 只要 27.7ms，说明分批 append 后 DOM 反复变化导致布局重算。两列秒开同口径累计 123.6ms、矩形判断 109.3ms、③ 5.9ms。<code>getClass</code> 解析全程 15,916 次，无 <code>pageerror</code>。这部分本轮未动，是后续可压的方向（见 <a href="#pitfalls">§11</a>）。</p>
+      <h3>9.4 早期 70 批口径（历史记录，勿与本表直接相减）</h3>
+      <table>
+        <thead><tr><th>指标</th><th>优化前</th><th>优化后（B）</th></tr></thead>
+        <tbody>
+          <tr><td><code>convertBg</code>（3 次中位）</td><td>2983.4ms</td><td>1881.7ms（−36.9%）</td></tr>
+          <tr><td><code>convertBg</code>（5 次中位，后台任务复核）</td><td>2938.5ms</td><td>1883.0ms（−35.9%）</td></tr>
+          <tr><td>合计 <code>run + convertBg</code></td><td>3052.5ms</td><td>1956.5ms（−35.9%）</td></tr>
+          <tr><td>两列秒开 <code>convertBg</code></td><td>2935.6ms</td><td>1847.9ms（−37.1%）</td></tr>
+        </tbody>
+      </table>
+      <h3>9.5 收尾三条改动（2026-12-01）</h3>
+      <p>三条均<strong>不改判定语义</strong>，只减少无谓遍历：</p>
+      <ol class="tight">
+        <li><strong>顺序互换 + 返回值</strong>：<code>bgStack.update(tnQueue.update(nodes, bgStack.prefix))</code> 嵌套调用，内层的 <code>tnQueue.update</code> 在同一次 <code>els</code> 遍历里既建 text 索引，又顺带收集「带 <code>js_darkmode__bg__</code> className 的节点」返回给外层，外层只遍历这些少量节点。保留 <code>getClass(el, true)</code>，不引入 expando（避免新增「expando 必须随 clone 复制」的隐式契约，且 Map 已是精确 key，准确度无提升空间）。</li>
+        <li><strong>无背景时跳过 update</strong>：<code>!bgStack.length</code>（getter 返回 <code>_stack + _pendingBgs</code>，为 0 即整篇无需判断的背景）时调 <code>tnQueue.clear()</code> 清空待重绑项，不跑两个 update、不读 class。<code>empty()</code> 只清数组、不重置 <code>_idx</code>（className 唯一性要保留），<code>reset()</code> 复用它再重置 <code>_idx</code>；<code>switchToDarkmode(type:'bg')</code> 仍照常调用，其共享尾部（<code>writeStyle</code> / 首屏回调）不受影响。</li>
+        <li><strong>删 <code>tnQueue.length</code> getter</strong>：全 <code>src/</code> 无任何调用点，是死代码；<code>d.ts</code> 未暴露，删除不改变对外 API。</li>
+      </ol>
+      <table>
+        <thead><tr><th>指标</th><th>改前</th><th>改后</th></tr></thead>
+        <tbody>
+          <tr><td><code>getClass</code> 解析（demo 秒开）</td><td>15,916 次</td><td><strong>8,129 次（−49%）</strong></td></tr>
+          <tr><td><code>bgStack.update</code></td><td>2.7ms</td><td><strong>0.3ms</strong></td></tr>
+          <tr><td><code>tnQueue.update</code></td><td>2.9ms</td><td>3.1ms（不变）</td></tr>
+          <tr><td><code>convertBg</code> 累计（3 次中位 / 两列）</td><td>130.0 / 134.4ms</td><td>125.9 / 132.7ms（−3.2% / −1.3%）</td></tr>
+          <tr><td>纯文字无背景 300 节点 / 1200 节点</td><td>0.8 / 2.6ms</td><td><strong>0.3 / 1.1ms（−62% / −58%）</strong></td></tr>
+          <tr><td>当前态方法累计（demo）</td><td colspan="2"><code>convertBg</code> 128.2ms：<code>tnQueue.forEach</code> 106.9、<code>bgStack.contains</code> 105.5、<code>sdk.convert</code> 5.6、<code>tnQueue.update</code> 3.1、<code>writeStyle</code> 1.8、<code>bgStack.update</code> 0.3、<code>length</code> 0.0</td></tr>
+        </tbody>
+      </table>
+      <p><strong>跳过分支的专项验证</strong>（demo 里 0/140 批命中，必须另造场景）：纯文字无背景文章 <code>!bgStack.length</code> <strong>3/3 批命中</strong>，computed / CSS 与改前完全一致；「前两批无背景、第三批有背景」场景 0/3 命中 —— 因为所有背景在 <code>run</code> 阶段就一次性进了 <code>_pendingBgs</code>，所以 <code>!bgStack.length</code> 实际是<strong>「整篇文章有没有需位置判断的背景」</strong>的判断，不会中途切换；该场景背景补色规则两版都有、computed 一致，不存在 pending 卡死。</p>
+      <h3>9.6 命名与 API 整理（2026-12-01，纯重构）</h3>
+      <ul class="tight">
+        <li><code>bgNodeStack.isEmpty()</code> 方法改为 <code>get length()</code> getter（返回 <code>_stack + _pendingBgs</code>），调用方写 <code>!bgStack.length</code>；语义等价，两个数组长度都是非负数，和为 0 即都为空。</li>
+        <li><code>tnQueue.discard()</code> 改名 <code>empty()</code>，<code>bgNodeStack</code> 也新增 <code>empty()</code>；两个类的 <code>reset()</code> 都改成 <code>this.empty(); this._idx = 0;</code>。<code>empty()</code> 只清数组不重置 <code>_idx</code>，<code>reset()</code> 才重置。</li>
+        <li><code>convertBg</code> 去掉 <code>const bgNodes</code> 中间变量，直接 <code>bgStack.update(tnQueue.update(nodes, bgStack.prefix))</code>；JS 求值顺序保证内层先执行。</li>
+        <li>两个类的 <code>_prefix</code> 改为公开 <code>prefix</code>（既然要被 <code>convertBg</code> 读取就不再是内部字段），同步更新 <code>classNameReg</code> 构造、className 生成、Map 索引前缀判断与 <code>darkmode.ts</code> 调用点。</li>
+      </ul>
+      <p class="muted">验证：A/B 四种 URL computed 0 差异、CSS 逐字节一致；<code>prefix</code> 值不变（<code>js_darkmode__bg__</code> / <code>js_darkmode__text__</code>）；<code>empty()</code> 后数组清空而 <code>_idx</code> 保留，<code>reset()</code> 后 <code>_idx</code> 归 0；无背景场景 <code>!bgStack.length</code> 仍 3/3 批命中；文章回归 7 项一致。纯命名重构，耗时不变。</p>
+      <h3>9.7 删除 <code>updated</code> 标记（2026-12-01）</h3>
+      <p>复查发现正式区里的项<strong>全部已完成重绑</strong>，<code>updated</code> 判断永远为真。打点实测：</p>
+      <table>
+        <thead><tr><th>位置</th><th>调用次数</th><th>累计项</th><th><code>updated !== true</code></th></tr></thead>
+        <tbody>
+          <tr><td><code>tnQueue.forEach</code>（秒开）</td><td>140</td><td>2855</td><td><strong>0</strong></td></tr>
+          <tr><td><code>bgStack.contains</code>（秒开）</td><td>2855</td><td>3810</td><td><strong>0</strong></td></tr>
+          <tr><td><code>bgStack.contains</code>（H5）</td><td>4615</td><td>69528</td><td><strong>0</strong></td></tr>
+        </tbody>
+      </table>
+      <p>原因：延迟模式的项先入 <code>_pendingBgs</code> / <code>_pendingTexts</code>，只有 <code>update()</code> 命中才移入正式区；H5 模式则直接进正式区。<strong>「是否已重绑」已经由「项在哪个数组」表达</strong>，不需要额外布尔字段。于是删掉 <code>QueueItem</code> / <code>StackItem</code> 的 <code>updated</code> 字段及全部 9 处读写：</p>
+      <ul class="tight">
+        <li><code>tnQueue.forEach</code> 改为「直接 <code>this._queue.forEach</code> 遍历，结束后 <code>this._queue = []</code>」，去掉 <code>idxStack</code> 收集、多次 <code>splice</code> 与额外的局部数组。实测 140 次 <code>forEach</code> 中 callback 期间<strong>没有任何新项入队</strong>（③ 的 <code>sdk.convert(..., needReset=true)</code> 不回流、H5 不调 <code>forEach</code>），所以不需要先换出数组引用做保护。</li>
+        <li><code>bgStack.contains</code> 去掉 <code>if (!item.updated) return;</code>，栈空时 <code>forEach</code> 本身就不会执行，仍不会白读 rect。</li>
+        <li><code>push</code> / <code>update</code> 里对应的赋值与 direct 分支临时对象的 <code>updated: true</code> 一并删除。</li>
+      </ul>
+      <p class="muted">验证：A/B 四种 URL computed 0 差异、CSS 逐字节一致、规则差 0/0、validate 68、角标 68；无背景 / 混合背景专项、<code>empty()</code> / <code>reset()</code> / <code>prefix</code> / <code>length</code> API 契约、文章回归 7 项、dev + prod 构建幂等全部通过。纯清理，耗时不变（A/B stat 120.7 → 125.7ms 在采样噪声内）。</p>
+      <p class="muted">收尾与命名重构都未触及瓶颈本身：<code>contains</code> 里的文字 <code>getBoundingClientRect</code>（2849 次、CDP 校准后约 37ms）仍是主要剩余开销。后续诊断（§11）确认它是「每个新 append 节点首次读 rect 的独立样式解析 + 布局计算」，逐节点、无法靠批量预读或预热合并；反向命中受视口限制、<code>offsetTop</code> 成本相同，均未采用。</p>
+      <h3>9.8 内存释放与 <code>clear()</code> API（2026-12-01）</h3>
+      <p>起因是业务侧希望在跑完 <code>run()</code>（H5）或 <code>run()</code> + <code>convertBg()</code>（秒开）后调一次接口释放算法内存。盘点发现原 <code>clearCache()</code> <strong>只清三个颜色缓存</strong>，实测调用前后下列驻留一项不变：</p>
+      <table>
+        <thead><tr><th>场景</th><th>跑完后驻留</th></tr></thead>
+        <tbody>
+          <tr><td>H5</td><td><code>bgStack._stack</code> 32 项（DOM 引用 + DOMRect）、已注入 2 个 <code>&lt;style&gt;</code></td></tr>
+          <tr><td>秒开</td><td><strong><code>domUtils._els</code> 3621 个 DOM 引用</strong>、<code>bgStack._stack</code> 1 项、已注入 14 个 <code>&lt;style&gt;</code></td></tr>
+        </tbody>
+      </table>
+      <p>本轮四项改动：</p>
+      <ol class="tight">
+        <li><strong>删 <code>convertBg</code> 里的 <code>domUtils.set(nodes)</code>，最终改为 <code>domUtils.set([])</code></strong>：2026-12-01 曾以「bg 分支从不读 <code>domUtils.get()</code>、只会让最后一批节点引用常驻」为由删除，删后强制 dark 秒开跑完 <code>_els</code> 为 0、A/B computed / CSS 全等价 —— 这个结论只在<strong>同一次处理生命周期</strong>内成立。系统深浅色切换的 mql 回调走 <code>type:'dom'</code>，仍会读 <code>domUtils.get()</code>；浅色启动时 <code>get()</code> 不清空 <code>_els</code>、<code>delay()</code> 又因 <code>config.container</code> 非 null 不触发，<code>_els</code> 一直指向离屏节点，切深色生成的 <code>js_darkmode__N</code> 规则匹配不到页面正文。2026-12-02 对照三种写法（无 set <strong>17 匹配</strong> / 恢复 <code>set(nodes)</code> <strong>534 匹配</strong> / <code>set([])</code> <strong>1098 匹配</strong>），以及两版同场景对照：<code>?mode=auto&amp;fast=1&amp;online_fast=1&amp;batch=20</code> 浅色切深色后，旧包（仍 <code>set(nodes)</code>）605 / 541、本仓库 <code>set([])</code> 1252 / 1098；前 10 个 case 在旧包下新增 0 个 DM class、全部集中在最后一批，<strong>说明「只转最后一批」是两版秒开共有的历史 bug</strong>，而非本仓库删除那行才引入。H5 路径不调用 <code>convertBg</code>、走 <code>domUtils.delay()</code> 全量，两版都正常。最终在 container 分支清空 <code>_els</code>，让 <code>get()</code> 从 container 兜底取全部实际节点；清空也不会让 DOM 引用常驻，业务侧跑完仍可照常调 <code>clear()</code>。2026-12-03 补：该清空仅在业务方调过 <code>convertBg()</code> 时生效，仅 <code>run()</code> 就切深浅色的场景实测切 DM 处理离屏节点、页面节点 0 个，故把清空点前移到 <code>run()</code> 末尾的 Light Mode 分支（有 container 时 <code>set([])</code>），<code>convertBg</code> 里的 <code>set([])</code> 随之删除；<code>?mode=auto&amp;fast=1&amp;batch=20</code> 浅切深对照三方等价（DM class 1098、CSS 189893 字节、computed 一致）。</li>
+        <li><strong>补 <code>reset()</code> 漏项</strong>：<code>sdk._inheritTargets</code>（增量 <code>run(nodes, opt, container)</code> → <code>rebuildAncestorExpando</code> 会留下 DOM 引用数组）与 <code>cssUtils._watcher</code>（<code>sdk.convert</code> 的 <code>needReset</code> 场景内部临时注册，正常路径有 3 处 <code>unwatch</code>，异常路径会残留）。新增 <code>sdk.clear()</code> 归零前者；新增 <code>CssUtils.clear()</code> 统一清 <code>_watcher</code> 与未写入的 CSS 中间产物，<code>reset()</code> 复用它。人为造出 2 个继承目标 + 2 个 watcher + 残留 CSS 后，<code>clear()</code> / <code>reset([])</code> 实测都归 0。</li>
+        <li><strong><code>clearCache()</code> 改名 <code>clear()</code> 并扩展</strong>（该 API 尚未正式对外公布）：清三个颜色缓存、<code>tnQueue.clear()</code> / <code>bgStack.clear()</code>、<code>domUtils.clear()</code>、<code>sdk.clear()</code>、<code>plugins.clear()</code>、<code>cssUtils.clear()</code>，并取消系统深色模式媒体查询监听（<code>removeMqlListener()</code>，<code>clear()</code> / <code>reset()</code> 共用、幂等）；<strong>不动</strong>已注入的 <code>&lt;style&gt;</code>、<code>config</code>、<code>html</code> class、DOM expando、<code>sdk.isDarkmode</code> 与各单例 <code>_idx</code>。实测 H5 / 秒开调用后 DOM 引用与内部 watcher 归零，而 computed / CSS / 样式表数 / <code>htmlClass</code> / <code>hasInit</code> 全部不变。约定：调用后本次处理生命周期结束，不能再增量 <code>run()</code> 或补调 <code>convertBg()</code>。<strong>与 <code>reset()</code> 的分界</strong>：<code>clear()</code> 仅释放内存，DM CSS 原样保留；<code>reset()</code> 额外移除算法注入的 14 个 DM <code>&lt;style&gt;</code>（250,466 字节）与 <code>html</code> 暗黑 class，使页面回到未转换状态（实测 computed 随之变化）。</li>
+        <li><strong>各单例清理方法统一命名 <code>clear()</code></strong>：<code>bgNodeStack</code> / <code>textNodeQueue</code> 的 <code>empty()</code>、<code>Plugins</code> 的 <code>resetCss()</code> 一并改名；<code>domUtils</code> / <code>sdk</code> / <code>cssUtils</code> 也新增同名方法，各 <code>reset()</code> 复用它再重置 <code>_idx</code> / 状态。注意 <code>Plugins.clear()</code> 只清模块级 CSS 数组（每次 <code>sdk.convert</code> 开头也会调），语义与原 <code>resetCss()</code> 完全一致。</li>
+      </ol>
+      <p class="muted">验证：A/B 四种 URL computed 0 差异、CSS 逐字节一致、规则差 0/0、validate 68、角标 68、无 <code>pageerror</code>；文章回归 7 项、无背景 / 混合背景专项、API 契约（<code>clear()</code> 保留 <code>_idx</code>、<code>reset()</code> 归零、<code>prefix</code> / <code>length</code> 不变）、watcher / 继承目标 / 残留 CSS 专项（<code>clear()</code> 与 <code>reset()</code> 均归零且页面表现不变）、tsc / eslint / dev + prod 构建幂等全部通过。UMD 导出 13 个 API，<code>clearCache</code> 已移除。同步更新 <code>d.ts</code>、中英 API.md 与 architecture.html API 表。<code>clear()</code> 取消 <code>mql</code> 监听后实测：自定义页面（不设 <code>mode</code>，走跟随系统分支）<code>mql</code> 非 null → null，而 <code>&lt;style&gt;</code> 数 / <code>htmlClass</code> / computed 全部不变；<code>reset([])</code> 与「先 clear 再 reset」也都归 null（helper 幂等）。另：<code>darkmode.reset()</code> 不重复调用外层 <code>clear()</code> —— 各单例 <code>reset()</code> 内部已各自包含同模块的 <code>clear()</code>，只有不归属任何单例的颜色缓存需单独调 <code>clearColorCache()</code>。</p>
+      <h3>9.9 expando-mismatch 误报治理（2026-12-01）</h3>
+      <p><code>validator.ts</code> 的 <code>darkmode-expando-mismatch</code> 是内部排查规则（需显式传 <code>opt.validateExpando</code>），比较节点 <code>COLORATTR</code> 与实际渲染前景色。demo 长期有 60 条告警，本轮定位为平台样式误报：</p>
+      <ul class="tight">
+        <li><code>COLORATTR</code> 是 <code>convert</code> 继承传递的内部上下文（父节点把算出的 DM 前景色写给整棵子树），不是「该节点最终渲染色」的记录。</li>
+        <li>平台样式通过 class / tag name 规则决定颜色（如 <code>dark.css</code> 的 <code>.article_dark a { color:#7d90a9 }</code>、<code>body .article_dark table { color:rgba(255,255,255,.6) }</code>）；算法只从<strong>内联样式</strong>提取颜色生成 CSS，不覆盖这些外部规则。</li>
+        <li>实测 60 条全部 <code>inline color == ""</code>：50 条无 DM class，10 条有 DM class 但规则只有 <code>border-color</code>（另有 2 条 <code>color:</code> 被平台 CSS 覆盖）。禁用 <code>dark.css</code> 消掉 54 条，剩 6 条同属 <code>light.css</code> / 浏览器默认链接色。</li>
+      </ul>
+      <p>落地「①轻」口径：<code>validate()</code> 只在节点有内联 <code>color</code> / <code>-webkit-text-fill-color</code> 时才做 expando 比较，其余跳过（算法未参与颜色决策，两者本就不该相等）。后续再加一道 <code>hasTextNode()</code> 条件（与 <code>sdk.convert</code> 判定口径一致）：无文本节点（如只含 <code>&lt;br&gt;</code> 的包装层）颜色不可见，<code>COLORATTR</code> 只是继承上下文，不再报 mismatch。<code>validateExpando</code> 与排查能力保留：人为篡改有文本节点的 <code>COLORATTR</code> 后校验仍立即报出并命中该节点，篡改无文本节点则被跳过。</p>
+      <p class="muted">结果：三种 URL 下 <code>validate()</code> 从 68 条（1 whitelist + 60 expando-mismatch + 7 low-contrast）降到 <strong>8 条</strong>（1 whitelist + 7 low-contrast），角标 68 → 8；A/B computed 0 差异、CSS 逐字节一致、规则差 0/0，文章回归 7 项一致。本文与 <code>performance-optimization.html</code> 里此前的「validate 68 / 角标 68」均为本次改动前的历史口径。更精确的「②准」口径（查算法注入的样式规则是否被平台 CSS 覆盖）见 <code>TODO.md</code>，等 Virtual DOM 落地后再做。</p>
+    </section>
+
+    <section id="verify">
+      <h2>十、正确性验证与回归基准</h2>
+      <h3>10.1 每步固定 A/B</h3>
+      <p>四种 URL（H5 / <code>?fast=1</code> / <code>?fast=1&amp;online_fast=1</code> / <code>?online_fast=1</code>）下对比全量 computed（<code>color</code>、<code>backgroundColor</code>、<code>backgroundImage</code>、border 色、<code>boxShadow</code>、<code>opacity</code>、<code>textShadow</code>、<code>webkitTextFillColor</code> 共 9 项 × 8029 节点）、CSS 字符串与规则集合、<code>validate()</code>、角标、<code>__SECONDFAST__*</code> 统计、<code>pageerror</code>。</p>
+      <ul class="tight">
+        <li>B→C→D 全程：<strong>computed 0 差异、CSS 逐字节一致、规则差 0/0、validate 68、角标 68、无 pageerror</strong>。</li>
+        <li>A→B 的 computed 差异用 H5 作第三方参照判定为向好（463/476 处新版本 == H5）。</li>
+        <li>online 列用独立 npm 包，耗时全程 ~980ms 不变，确认收益来自本仓库算法改动。</li>
+      </ul>
+      <h3>10.2 固定回归</h3>
+      <table>
+        <thead><tr><th>项目</th><th>结果</th></tr></thead>
+        <tbody>
+          <tr><td>文章回归 7 项</td><td>471 节点、残留浅色底块 0、低对比度文本 23（其中落在渐变/背景图内 8）、<code>data-ignore-dm</code> 17、<code>validate()</code> 告警 0 —— 全程一致</td></tr>
+          <tr><td>API 逐值（15 类 × 重复）</td><td>0 差异</td></tr>
+          <tr><td><code>border-image fill</code> / <code>background-image</code> 专项</td><td>0 差异</td></tr>
+          <tr><td>缓存边界</td><td>256 FIFO + <code>clear()</code> + <code>reset()</code> 正常</td></tr>
+          <tr><td>构建 / 类型 / 行尾</td><td>tsc、eslint、dev + prod + demo webpack 全通过；dev 产物重建逐字节一致；<code>d.ts</code> 双份一致；全 LF；文档标签配对与锚点校验通过</td></tr>
+        </tbody>
+      </table>
+      <div class="note">A/B 中偶发出现的 CSS 长度差 685 字节 / 1~2 条规则、computed 差 1~25 处，经「按规则集合逐条比对」复核均为页面加载时序与 SVG <code>&lt;g&gt;</code> 动画 <code>opacity</code> 采样噪声，非算法差异；重跑后规则差 0/0、computed 0。</div>
+    </section>
+
+    <section id="pitfalls">
+      <h2>十一、方案取舍与踩坑</h2>
+      <h3>11.1 早年被否决的方案（留档避免重踩）</h3>
+      <table>
+        <thead><tr><th>方案</th><th>结论</th></tr></thead>
+        <tbody>
+          <tr><td>按「文字自身排版正常」直接豁免入队</td><td>漏掉 525 个跨层叠命中、涉及全部 57 个异常背景，<strong>不可行</strong>。</td></tr>
+          <tr><td>run 阶段用 rect 粗筛队列</td><td>离屏 DOM rect 全 0；且文档序后续背景尚未入栈，实测漏处理 14 个背景，<strong>不可行</strong>。</td></tr>
+          <tr><td><code>push</code> 内直接 <code>cssUtils.addCss</code> 输出补色 CSS</td><td>会多一次插件回调、且规则顺序相对 <code>bgCss</code> 变化；改用「<code>push</code> 返回 CSS 字符串、调用方追加到 <code>bgCss</code>」，保持原输出路径。</td></tr>
+          <tr><td>减少队列成员 / 每背景只留一个代表文字</td><td><code>contains</code> 命中即 <code>splice</code> 出栈 + ③ 子树重算，改变调用序列会让 CSS 规则顺序平移、个别补色层丢失。<strong>增加</strong>调用一般不丢，<strong>减少</strong>会丢。此项未做，若要做须以「91 个背景命中数不减 + computed 0 差异」为硬断言。</td></tr>
+          <tr><td>方案 A：以背景为外层、<code>document.elementsFromPoint</code> 反向采样命中</td><td>只接受视口内坐标；这批背景 rect <code>top</code> 为 12503~73788、视口仅 1000px，原型 35397 次调用<strong>全部空返回</strong>，命中 0/90、CSS 少 308 条规则。<strong>不可行</strong>。</td></tr>
+          <tr><td>用 <code>offsetTop</code> 累加替代文字 rect 做 y 轴粗筛</td><td>91 个背景的 y 区间合并成 44 段、只覆盖 443/2855 个文字，粗筛理论可砍 84%；但累加 <code>offsetParent</code> 链的成本抵消收益，实测 130.8ms vs 基线 126ms。<strong>不可行</strong>。</td></tr>
+          <tr><td>集中批量预读文字 rect / 判断前强制 layout 预热</td><td>预读 118.2 vs 基线 120.2ms、预热 124.3/125.3 vs 117.4ms，均在噪声内且预热反使 LayoutCount 188 → 215/254。CDP 确认瓶颈是<strong>每个新 append 节点首次读 rect 的独立样式解析 + 布局计算</strong>（去掉文字 rect 后 LayoutCount 199 → 68、RecalcStyleCount 1030 → 899），不是调用固有成本或写入时机。</td></tr>
+          <tr><td>合并批次 / 延后统一判断</td><td><code>batch</code> 1 → 70（<code>convertBg</code> 70 → 1 次）耗时 125.7 → 125.7ms，曲线平坦，<strong>无收益</strong>。</td></tr>
+          <tr><td>方案 M：跳过逐文字判断、直接对栈内背景执行 ③</td><td>虽能省掉全部 2849 次文字 rect 读取，但违背「只有区域内存在文字才补色」的处理原则，真实文章的纯装饰背景会误补色，<strong>未采用</strong>。</td></tr>
+        </tbody>
+      </table>
+      <h3>11.2 顺序敏感的正确理解</h3>
+      <p>曾把「③ 顺序敏感」列为 pending 方案的风险，实测后确认<strong>与方案无必然关系</strong>：只要 pending 用 <code>push</code> 保文档序、移入 <code>_stack</code> 仍 <code>unshift</code>、<code>_queue</code> 保持 FIFO、正式区跨批累积，<code>contains</code> 每次遍历到的项的顺序与改前完全一致，③ 执行顺序不变，CSS 规则顺序也不会平移。真正需要 A/B 的是「修 demo 传参后新增 270 个参与者 + 调用 70→140」可能让某些背景更早被命中；实测 computed 0 差异、CSS 一致，确认安全。</p>
+      <h3>11.3 顺序性假设的前提</h3>
+      <p>pending 方案依赖「批次与队列项按文档序对齐、命中项构成队首连续段」。实测：修传参前队列 0/70 批从队首命中（270 项卡住）、栈命中从数组尾部 90 往回（<code>unshift</code> 所致）；修传参后队列 138/140 批从队首命中、0 批有间隙、剩余 0 项。<strong>若实现成「遇到第一个不命中就停」而未修 demo 传参，第一批就会卡死</strong>。栈方向也要靠 pending 用 <code>push</code>、移入时 <code>unshift</code> 来统一。</p>
+      <h3>11.4 其它</h3>
+      <ul class="tight">
+        <li><strong>expando 必须随 clone 复制</strong>：<code>cloneNode(true)</code> 不复制 JS 属性。真实秒开按 <code>Object.getOwnPropertyNames</code> 逐项复制（注意 expando 里有 <code>Color</code> 对象，不能 <code>String()</code> 序列化）。早期 demo 缺这一步导致 case 8 白字变灰，排查中一度误以为 ③ 是补 expando 的唯一途径。</li>
+        <li><strong>Map 必须走 <code>getClass(el, true)</code></strong>：项目有自定义 <code>getClass</code> 钩子契约，绕过会破坏它；<code>toArray</code> 重载返回 <code>string[]</code>，旧版是数组精确匹配，与 Map 键语义等价。</li>
+        <li><strong><code>_stack</code> 跨批累积</strong>：本批未命中但覆盖后续批次文字的背景必须留在栈里，不能每批清空重建。</li>
+        <li><strong><code>tnQueue.length</code></strong>：延迟模式下队列项转入 pending，getter 曾改为 <code>_queue + _pendingTexts</code> 之和；复查发现全 <code>src/</code> 无任何调用点（旧调试日志已被项目作者删除），2026-12-01 直接删除 getter。<code>d.ts</code> 未暴露它，对外 API 不变。附带发现 <code>dist/darkmode.min.js</code> 曾残留该旧日志（prod 产物滞后于源码），重跑 <code>npm run pub</code> 后已同步清除。</li>
+        <li><strong>命名与死代码</strong>：pending 区是 FIFO 不是堆栈，故不叫 <code>_tempStack</code>；<code>isFlowNormal</code> / <code>isNormalFlow</code> 名称过近，删后者并把前者改名 <code>isNodeInFlow</code>；入口 SVG 判断 171 次调用 0 次命中已删，但子节点 SVG 过滤（20 次命中）与 <code>shouldQueueText</code> 的 SVG 排除（42 次）必须保留。</li>
+        <li><strong>口径</strong>：70 批与 140 批两组数据内部各自可比，跨组不能直接相减；所有汇总最终统一到 140 批重测。</li>
+      </ul>
+    </section>
+
+    <section id="state">
+      <h2>十二、提交与工作区状态</h2>
+      <p><strong>本轮全部改动未提交</strong>。涉及文件：</p>
+      <pre><code> M src/modules/bgNodeStack.ts     # isNodeInFlow / isDirectBg(TreeWalker) / push 就地处理
+                                  # _pendingBgs / _directStack(FIFO) / update(Map) / shouldQueueText
+ M src/modules/textNodeQueue.ts   # _pendingTexts / update(Map, 返回 bg 节点) / empty / prefix 公开 / 删 length getter
+ M src/modules/constant.ts        # DIRECT_BG_CLASS 先加后删，最终与 HEAD 一致
+ M src/modules/sdk.ts             # 三处调用统一为 bgCss += bgStack.push(...)
+ M src/darkmode.ts                # convertBg：length 跳过分支 / 顺序互换 / 嵌套调用
+ M test/modules/secondfast.ts     # 完整秒开模拟：expando 复制、每 clone 都调 convertBg
+ M test/modules/darkmode.ts       # 两列秒开接入与开关解耦（项目作者并行改动）
+ M docs/ai/architecture.html      # §4 / §12 / 图 2 / 图 4 同步
+ A docs/ai/convertbg-optimization.html  # 本文档
+ M dist/darkmode.js / dist/darkmode.min.js / test/dist/main.js / demo.html  # 重建产物</code></pre>
+      <p>工作区中用户并行的 staged / 在途改动（<code>build/*</code>、<code>scripts/darkmode-check.js</code>、<code>docs/*/develop.md</code>、<code>package*.json</code>、<code>test/*</code> 重构等）全程未碰。临时 A/B 文件已清理。</p>
+    </section>
+
+    <section id="scripts">
+      <h2>十三、复现实验脚本清单</h2>
+      <p>全部位于临时目录 <code>/tmp/dm-case2/</code>（<strong>不入库、重启可能丢失</strong>），此处留名以便按方法重写：</p>
+      <table>
+        <thead><tr><th>脚本</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td><code>ab/compare.js</code> / <code>ab/compare_both.js</code></td><td>改前 vs 改后产物 A/B：computed / CSS / validate / stats</td></tr>
+          <tr><td><code>cleanup/cssdiff.js</code></td><td>按规则集合逐条比对，排除采样噪声</td></tr>
+          <tr><td><code>walker/profile_convertbg.js</code> / <code>mapidx/profileA.js</code></td><td><code>convertBg</code> 三段计时 + 方法累计耗时 + className 扫描计数</td></tr>
+          <tr><td><code>walker/measure_time.js</code> / <code>mapidx/measure.js</code> / <code>pending/measure.js</code></td><td>改前改后耗时，多次取中位</td></tr>
+          <tr><td><code>mapidx/timeline.js</code></td><td>四阶段产物在统一场景下的完整数据链</td></tr>
+          <tr><td><code>walker/measure_len.js</code> / <code>walker/breakdown2.js</code> / <code>walker/why_conservative.js</code> / <code>walker/stuck_items.js</code></td><td>栈/队列长度、构成分解、保守项几何重叠、卡住项定位</td></tr>
+          <tr><td><code>walker/check_seq.js</code> / <code>walker/breakdown.js</code> / <code>walker/count_loops.js</code></td><td>批次命中连续性、队列豁免来源、FIFO 循环迭代次数</td></tr>
+          <tr><td><code>walker/proto_map.js</code> / <code>walker/verify_map.js</code></td><td>Map 索引原型收益与等价性（落地前的注入实验）</td></tr>
+          <tr><td><code>walker/verify_two_columns.js</code> / <code>walker/verify_demo_final.js</code> / <code>cleanup/verify_aligned.js</code></td><td>demo 各 URL 模式、两列秒开、case 8 白字断言</td></tr>
+          <tr><td><code>walker/profile_count_nodes.js</code> 等打点脚本</td><td>TreeWalker 访问节点数、<code>getClass</code> 解析次数、pending 最终状态</td></tr>
+          <tr><td><code>mapidx/measure_rect.js</code> / <code>mapidx/measure_gb.js</code> / <code>mapidx/profile_now.js</code></td><td><code>rectsOverlap</code> 调用量、<code>getBoundingClientRect</code> 总耗时、当前态各环节耗时（含 <code>inCb</code> 口径修正）</td></tr>
+          <tr><td><code>final3/verify_empty.js</code> / <code>final3/measure_empty.js</code> / <code>final3/profile_final.js</code></td><td>无背景 / 混合背景场景的跳过分支验证、无背景文章收益、收尾三条改动后的分段耗时</td></tr>
+          <tr><td><code>ab/*.js</code> / <code>pending/*.js</code> / <code>mapidx/*.js</code> 其余</td><td>各阶段 A/B、注入版 bundle 生成与临时页面（跑完即删）</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="summary">
+      <h2>十四、一句话总结</h2>
+      <p><strong>先复现真实秒开流程，再分段计时把 1.9 秒定位到 <code>tnQueue.update</code> 的 O(队列 × 本批节点) 反复扫描；用「NormalFlow 识别缩小栈/队列 → pending 区把扫描范围压到队首连续段 → Map 索引把段内查找变成 O(1)」三步，把 <code>convertBg</code> 降到 122ms（−93.6%），全程以 computed / CSS / validate A/B 守住输出等价，并顺带修正了 ③ 二次重算带来的偏差。</strong></p>
+    </section>
+
+    <footer>本文档由 AI 与项目作者协作讨论、逐步落地并实测定稿（2026-11-30）。相关：算法总览见 <code>docs/ai/architecture.html</code>，另一轮性能优化记录见 <code>docs/ai/performance-optimization.html</code>。全部改动尚未提交。</footer>
+  </main>
+</div>
+</body>
+</html>

@@ -1,28 +1,10 @@
-const path = require('path');
+const { merge } = require('webpack-merge');
+const baseConfig = require('./base.config');
 
-module.exports = {
+// 发版只编库产物；demo 交互脚本由 dev / server 编译时产出
+module.exports = merge(baseConfig, {
   mode: 'production',
-  entry: path.resolve(__dirname, '../src/darkmode.js'),
   output: {
-    path: path.resolve(__dirname, '../dist'),
-    filename: 'darkmode.min.js',
-    library: 'Darkmode',
-    libraryTarget: 'umd',
-    umdNamedDefine: true
-  },
-  module: {
-    rules: [{
-      test: /\.js$/,
-      exclude: /node_modules/,
-      use: {
-        loader: 'babel-loader',
-        options: {
-          presets: ['@babel/preset-env'],
-          plugins: [
-            '@babel/plugin-proposal-class-properties'
-          ]
-        }
-      }
-    }]
+    filename: 'dist/darkmode.min.js',
   }
-};
+});

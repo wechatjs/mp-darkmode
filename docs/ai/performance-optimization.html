@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>mp-darkmode 性能优化记录（2026-11）</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #24292f;
+    --muted: #57606a;
+    --border: #d0d7de;
+    --code-bg: #f6f8fa;
+    --accent: #0969da;
+    --th-bg: #f6f8fa;
+    --note-bg: #fff8e6;
+    --note-border: #f0c36d;
+    --ok-bg: #e6f6ec;
+    --ok-border: #51b36a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #191919;
+      --fg: rgba(255,255,255,0.85);
+      --muted: rgba(255,255,255,0.55);
+      --border: #30363d;
+      --code-bg: #22272e;
+      --accent: #58a6ff;
+      --th-bg: #22272e;
+      --note-bg: #2d2a1e;
+      --note-border: #6b5a2e;
+      --ok-bg: #1b2d22;
+      --ok-border: #2e6b40;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0; background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    line-height: 1.7; font-size: 15px;
+  }
+  .layout { display: flex; max-width: 1240px; margin: 0 auto; }
+  nav.toc {
+    position: sticky; top: 0; align-self: flex-start; width: 250px; max-height: 100vh; overflow-y: auto;
+    padding: 24px 16px; border-right: 1px solid var(--border); font-size: 13px;
+  }
+  nav.toc h2 { font-size: 13px; text-transform: uppercase; color: var(--muted); letter-spacing: .5px; margin: 0 0 12px; }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: toc; }
+  nav.toc li { margin: 4px 0; counter-increment: toc; }
+  nav.toc li::before { content: counter(toc) ". "; color: var(--muted); }
+  nav.toc a { color: var(--muted); text-decoration: none; }
+  nav.toc a:hover { color: var(--accent); }
+  main { flex: 1; min-width: 0; padding: 32px 40px; }
+  h1 { font-size: 28px; border-bottom: 2px solid var(--border); padding-bottom: 12px; margin-top: 0; }
+  h2 { font-size: 22px; margin-top: 40px; border-bottom: 1px solid var(--border); padding-bottom: 6px; scroll-margin-top: 16px; }
+  h3 { font-size: 17px; margin-top: 28px; scroll-margin-top: 16px; }
+  code { background: var(--code-bg); padding: 2px 6px; border-radius: 4px; font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 13px; }
+  pre { background: var(--code-bg); padding: 16px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }
+  pre code { background: none; padding: 0; font-size: 13px; line-height: 1.5; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; vertical-align: top; }
+  th { background: var(--th-bg); font-weight: 600; }
+  a { color: var(--accent); }
+  .note { background: var(--note-bg); border-left: 4px solid var(--note-border); padding: 12px 16px; border-radius: 0 6px 6px 0; margin: 16px 0; }
+  .ok { background: var(--ok-bg); border-left: 4px solid var(--ok-border); padding: 12px 16px; border-radius: 0 6px 6px 0; margin: 16px 0; }
+  .muted { color: var(--muted); }
+  .badge { display: inline-block; background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 8px; font-size: 12px; color: var(--muted); }
+  ul.tight li { margin: 4px 0; }
+  header.meta { color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+  .summary { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin: 24px 0; }
+  footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .tag-a { color: #1a7f37; font-weight: 600; }
+  .tag-b { color: #9a6700; font-weight: 600; }
+  .tag-c { color: #0969da; font-weight: 600; }
+  .tag-d { color: #cf222e; font-weight: 600; }
+  @media (prefers-color-scheme: dark) {
+    .tag-a { color: #3fb950; } .tag-b { color: #d29922; }
+    .tag-c { color: #58a6ff; } .tag-d { color: #f85149; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav class="toc">
+    <h2>目录</h2>
+    <ol>
+      <li><a href="#background">背景与目标</a></li>
+      <li><a href="#method">测量口径与环境</a></li>
+      <li><a href="#baseline">基线数据</a></li>
+      <li><a href="#history">归因一：跃迁定位</a></li>
+      <li><a href="#rootcause">归因二：根因拆解</a></li>
+      <li><a href="#opt1">优化 A：getCoords 快路径</a></li>
+      <li><a href="#opt2">优化 B：ColorParser 安全缓存</a></li>
+      <li><a href="#memory">内存专题</a></li>
+      <li><a href="#refactor">代码组织：cache.ts</a></li>
+      <li><a href="#todo">剩余优化项清单</a></li>
+      <li><a href="#verify">固定验证流程与回归基准</a></li>
+      <li><a href="#pitfalls">踩坑与经验</a></li>
+      <li><a href="#state">提交与工作区状态</a></li>
+      <li><a href="#scripts">复现实验脚本清单</a></li>
+      <li><a href="#summary">一句话总结</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <header class="meta">AI 记录的性能优化过程资料 · docs/ai/performance-optimization.html · 2026-11-23</header>
+    <h1>mp-darkmode 性能优化记录</h1>
+    <p class="muted">记录 2026-11-23 一轮完整的性能排查与优化：从「当前逻辑与线上版本差多少」出发，定位到 v2.0.0 颜色库替换带来的回归，落地两处热路径优化，并完成内存评估与代码抽取。本文保留全部测量口径、原始数据、归因链条与踩坑记录，供后续复查和继续优化。</p>
+    <p class="muted">另一轮针对秒开场景 <code>convertBg</code> 的优化记录见 <a href="convertbg-optimization.html">docs/ai/convertbg-optimization.html</a>（2026-11-30）。</p>
+
+    <div class="summary">
+      <strong>结论速览</strong>
+      <ul class="tight">
+        <li>全量 demo（7114 节点）相对线上对比版：<span class="num">187ms → 297ms（×1.59）</span>；真实文章量级（约 471 节点）差 <span class="num">+10~17ms</span>。</li>
+        <li><strong>最终态（含全部优化，见 §3.6）</strong>：全量 demo <span class="num">187.4 → 194.6ms（×1.04）</span>，只差 <span class="num">+7.2ms</span>；相对优化前省 <span class="num">101.5ms / 34%</span>；真实文章量级 <span class="num">×1.01~1.02（差 1~2ms）</span>。</li>
+        <li class="muted">§3.4 / §3.5 是阶段对比（×1.11 / ×1.06），保留作为收敛过程记录；最终数字以 §3.6 为准。</li>
+        <li>性能跃迁发生在 <code>65fb6e4 (v1.2.2) 184ms → aad3c67 (v2.0.0) 297ms</code>，<strong>不是这几轮业务改动造成的</strong>。</li>
+        <li>根因：颜色库从 <code>color@3</code> 换成 <code>colorjs.io@0.6</code>（单次 <code>getContrast</code> 贵 13×），同时逐节点颜色操作次数放大 3~54 倍。</li>
+        <li>优化 A（已提交 <code>d6c0f7c</code>）：<code>getCoords</code> 同空间绕开 <code>to()</code>，<span class="num">−52.5ms / 17%</span>。</li>
+        <li>优化 B（<code>ea9351e</code> 已提交）：<code>ColorParser</code> 安全缓存，<span class="num">−33ms</span>；两项叠加后全量 demo <span class="num">294.9 → 203.5ms（−31%）</span>。</li>
+        <li>内存（<strong>512 项时期</strong>）：单个缓存上限约 <span class="num">80KB</span>；端到端进程 heap 反而下降 <span class="num">124~376KB</span>。最终改为 256 项 FIFO，见 §10.4。</li>
+        <li>#2 + #3（<code>parseColorName</code> 与异空间 <code>to()</code> 缓存）已落地：全量 demo 再省 <span class="num">7.2ms</span>，三个缓存上限合计约 <span class="num">149KB</span>（512 项时期，见 §10.3）。</li>
+        <li><strong>2026-11-25 新增对外 API <code>clearCache()</code>（§10.7）</strong>：手动清空三个颜色缓存以释放常驻 / 便于排查，不动 DOM / 样式表 / config；缓存是纯函数结果，配置变更无需调用。<code>reset()</code> 内部复用它。</li>
+        <li><strong>2026-11-25 #4 落地（§10.6）</strong>：合并 <code>_inheritNodes</code> 循环内的重复 <code>mixColors</code>，调用次数 <span class="num">11,356 → 5,833（−48.6%）</span>，全量 demo 再省 <span class="num">3.9ms / 2%</span>，输出零差异。</li>
+        <li><strong>2026-11-25 缓存策略最终态（§10.4）</strong>：三个缓存上限 512 → <span class="num">256</span>，淘汰策略保持 FIFO，类名 <code>Cache</code>。常驻内存 147.4KB → <span class="num">约 73.6KB</span>，命中率 90.5% → 90.0%，耗时与输出零变化。中间试过 LFU（按命中次数淘汰），因命中率反降而回退。</li>
+      </ul>
+    </div>
+
+    <section id="background">
+      <h2>一、背景与目标</h2>
+      <p>起因是一个开放问题：<strong>「现在的逻辑和 online 版本在性能方面差别大吗」</strong>。当时工作区刚完成一轮 border-image fill / JND / cssText 正则相关的改动（提交 <code>9a32744</code>），需要判断这些改动是否引入了性能回退。</p>
+      <p>后续按用户要求依次完成：</p>
+      <ol class="tight">
+        <li>建立可信的受控测量口径，给出差距数据；</li>
+        <li>用 git 历史产物纵向定位跃迁发生在哪个提交；</li>
+        <li>拆解 v2.0.0 重构耗时上涨的具体原因；</li>
+        <li>落地「热路径绕开 <code>to()</code>」并提交；</li>
+        <li>列出剩余优化项及实测收益；</li>
+        <li>落地 <code>ColorParser</code> 安全缓存并测量内存上涨；</li>
+        <li>把缓存逻辑抽取为独立的 <code>src/modules/cache.ts</code>；</li>
+        <li>整理本资料。</li>
+      </ol>
+      <div class="note">
+        <strong>范围说明</strong>：本轮只做性能优化，所有实验脚本都在 <code>/tmp/dm-case2/</code>（不入库）；除明确列出的源码改动外，没有修改业务逻辑。
+      </div>
+    </section>
+
+    <section id="method">
+      <h2>二、测量口径与环境</h2>
+
+      <h3>2.1 "online 版本" 到底是什么</h3>
+      <p>demo 有三列 <code>light</code> / <code>dark_online</code> / <code>dark</code>。<code>test/modules/darkmode.ts</code> 从 npm alias <code>mp-darkmode-online</code>（锁定 <code>mp-darkmode@1.2.3-beta.8</code>）import 旧版算法给 <code>dark_online</code> 列，并在两列各记一次 <code>cost</code>。本节测量时它还是本地副本 <code>test/darkmode_online.js</code>（UMD，全局 <code>DarkmodeOnline</code>），该副本现已删除；下表记录的是当时的快照。</p>
+      <table>
+        <thead><tr><th>项</th><th>实际值</th></tr></thead>
+        <tbody>
+          <tr><td>文件（当时）</td><td><code>test/darkmode_online.js</code>，180,346 bytes，压缩 UMD；现为 npm alias <code>mp-darkmode-online</code></td></tr>
+          <tr><td>git 历史</td><td>最后随 <code>aad3c67 release v2.0.0</code> 更新过一次（<code>1 insertion / 1 deletion</code>），更早还有 <code>34671e1</code>、<code>a8aee64</code></td></tr>
+          <tr><td>暴露的 API</td><td><code>run, init, convertBg, updateStyle, getContrast, extend</code>（6 个），<strong>与 v1.2.2 一致</strong>；没有 <code>getDmBgColor</code>、<code>colorToCssString</code>、<code>validate</code> 等 v2 API</td></tr>
+          <tr><td>代码特征</td><td>不含 <code>colorjs</code> / <code>ColorJS</code> / <code>getDmBgColor</code> / <code>validator</code> 字面量，但含 <code>oklch</code> / <code>spaceId</code>（各 8 处）</td></tr>
+          <tr><td>性能基线</td><td><span class="num">187ms</span>，接近 <code>65fb6e4 (v1.2.2)</code> 的 <span class="num">184ms</span>，远低于 <code>aad3c67 (v2.0.0)</code> 的 <span class="num">297ms</span></td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        它是<strong>demo 放进来的线上对比版快照</strong>，与仓库任何一次提交的产物都不完全一致，也不等同于 v2.0.0 的 min 产物。早期报告里把它标成 "online v2.0.0"，这个说法不准确；它更接近重构前的线上逻辑。
+      </div>
+
+      <h3>2.2 页面自带 cost 为什么不可信</h3>
+      <p>页面标题实测：<code>Dark Mode online (cost: 92ms, first page: 9ms)</code> / <code>Dark Mode (cost: 209ms, first page: 6ms)</code>。不能用来对比，原因有三：</p>
+      <ul class="tight">
+        <li>两列配置不同：online 用 <code>defaultDarkTextColor: '#989898'</code>，本地用 <code>'rgba(255, 255, 255, 0.55)'</code> + <code>defaultDarkBgColor: '#191919'</code>；</li>
+        <li>本地列加载的是未压缩的 <code>dist/darkmode.js</code>（dev bundle）；</li>
+        <li>单次启动测量，含脚本解析、图片加载、动画采样等噪声。</li>
+      </ul>
+      <p>有意思的是 <code>first page</code> 反而是本地更快（<span class="num">6ms vs 9ms</span>），也说明这个数字反映的不是 <code>run</code> 本身。</p>
+
+      <h3>2.3 受控口径</h3>
+      <ul class="tight">
+        <li><strong>DOM 快照</strong>：打开 <code>test/dist/demo.html</code>，取 <code>#light</code> 列（未转换）下所有 <code>.mp_artical_style_section</code> 的 <code>outerHTML</code>，共 <span class="num">69</span> 个 case、<span class="num">7114</span> 节点、约 <span class="num">1,247,841</span> 字符；按 case 数切片得到不同规模。</li>
+        <li><strong>同配置</strong>：<code>{ mode:'dark', cssSelectorsPrefix:'#root', defaultDarkTextColor:'#989898', whitelist:{ attribute:['data-no-dark'] } }</code>。</li>
+        <li><strong>隔离</strong>：每个测量用独立 Playwright <code>context</code>/<code>page</code>，<code>setContent</code> 一个空页面 + <code>addScriptTag</code> 注入指定 bundle，只把 <code>performance.now()</code> 包在 <code>Darkmode.run()</code> 调用外（不含脚本解析）。</li>
+        <li><strong>重复</strong>：每格 3~5 次，排序取中位数；dev / prod min / online / 各历史产物同样处理。</li>
+        <li><strong>正确性口径</strong>：公开颜色 API 逐值对比（含 <code>lab</code> / <code>oklch</code> / <code>display-p3</code> / <code>transparent</code> / 极小 alpha / 非法值）、demo 全量 computed 属性 diff（7115 节点 × 9 属性）、文章回归 7 项、<code>validate()</code> 与角标。</li>
+      </ul>
+    </section>
+
+    <section id="baseline">
+      <h2>三、基线数据</h2>
+
+      <h3>3.1 全量 demo（7314 节点，5 次中位数）</h3>
+      <table>
+        <thead><tr><th>版本</th><th>五次样本（ms）</th><th>中位数</th><th>相对</th></tr></thead>
+        <tbody>
+          <tr><td>online 对比版（min）</td><td class="num">183.1 / 183.2 / 187.2 / 188.2 / 222</td><td class="num"><strong>187.2ms</strong></td><td>×1.00</td></tr>
+          <tr><td>当前 dev</td><td class="num">292.7 / 296.6 / 297.3 / 297.6 / 303.1</td><td class="num"><strong>297.3ms</strong></td><td>×1.59</td></tr>
+          <tr><td>当前 prod min</td><td class="num">294.3 / 294.4 / 296.5 / 297 / 301.3</td><td class="num"><strong>296.5ms</strong></td><td>×1.58</td></tr>
+        </tbody>
+      </table>
+      <p>dev 与 prod min 几乎相同，<strong>排除压缩差异</strong>。产物体积 <code>226KB</code> vs <code>180KB</code>（+26%），那是下载/解析开销，不在 <code>run</code> 里。</p>
+
+      <h3>3.2 按 DOM 规模缩放</h3>
+      <table>
+        <thead><tr><th>case 数 / 节点数</th><th>online</th><th>优化前</th><th>倍数</th></tr></thead>
+        <tbody>
+          <tr><td>5 / 186</td><td class="num">27.2ms</td><td class="num">32.7ms</td><td>×1.20</td></tr>
+          <tr><td>15 / 505</td><td class="num">69.8ms</td><td class="num">80.3ms</td><td>×1.15</td></tr>
+          <tr><td>30 / 1081</td><td class="num">92.1ms</td><td class="num">108.7ms</td><td>×1.18</td></tr>
+          <tr><td>69 / 7114</td><td class="num">187.3ms</td><td class="num">294.5ms</td><td>×1.57</td></tr>
+        </tbody>
+      </table>
+      <p>小 DOM 只差 <span class="num">+5~17ms</span>，大 DOM 才拉到 <span class="num">+110ms</span> —— 成本摊在逐节点处理上。<strong>真实文章回归的正文是 471 节点</strong>，落在 15~30 case 档，差异约 <span class="num">+10~17ms</span>。</p>
+
+      <h3>3.3 宏观计数（两版对比）</h3>
+      <table>
+        <thead><tr><th>指标</th><th>online</th><th>优化前</th><th>判断</th></tr></thead>
+        <tbody>
+          <tr><td><code>getBoundingClientRect</code></td><td class="num">4,375</td><td class="num">4,376</td><td>相同，不是原因</td></tr>
+          <tr><td><code>getComputedStyle</code>（run 路径）</td><td class="num">0</td><td class="num">0</td><td>相同，不是原因</td></tr>
+          <tr><td>生成 CSS 长度</td><td class="num">213,496</td><td class="num">216,364</td><td>+1.3%</td></tr>
+          <tr><td>expando 数量</td><td class="num">19,424</td><td class="num">20,501</td><td>+5.5%</td></tr>
+          <tr><td><code>js_darkmode__bg__</code> 节点</td><td class="num">169</td><td class="num">170</td><td>几乎相同</td></tr>
+        </tbody>
+      </table>
+      <p>差异不在几何判断、computed、CSS 量或 expando 量上，指向<strong>逐节点颜色计算</strong>。</p>
+
+      <h3>3.4 阶段对比：A+B+抽取 后 vs online（同批次）</h3>
+      <p>优化 A + B + <code>cache.ts</code> 抽取落地后（<strong>#2/#3 之前</strong>）的阶段性对比，用同一批次、同一口径重测五个版本，四档 DOM 规模，每格 3 次取中位数。后续 #2/#3 落地后的最终态见 §3.5。单位 ms：</p>
+      <table>
+        <thead><tr><th>规模</th><th>online</th><th>优化前</th><th>优化 A 后</th><th>现在 dev</th><th>现在 prod</th><th>优化前/online</th><th>现在/online</th></tr></thead>
+        <tbody>
+          <tr><td>5 case / 186 节点</td><td class="num">26.5</td><td class="num">29.6</td><td class="num">28.9</td><td class="num">28.0</td><td class="num">29.2</td><td>×1.12</td><td><strong>×1.06</strong></td></tr>
+          <tr><td>15 case / 505 节点</td><td class="num">67.1</td><td class="num">79.6</td><td class="num">74.1</td><td class="num">72.1</td><td class="num">71.6</td><td>×1.19</td><td><strong>×1.07</strong></td></tr>
+          <tr><td>30 case / 1081 节点</td><td class="num">88.3</td><td class="num">106.4</td><td class="num">99.0</td><td class="num">95.8</td><td class="num">93.9</td><td>×1.20</td><td><strong>×1.08</strong></td></tr>
+          <tr><td>69 case / 7114 节点</td><td class="num">181.7</td><td class="num">285.1</td><td class="num">244.5</td><td class="num"><strong>201.4</strong></td><td class="num">206.0</td><td>×1.57</td><td><strong>×1.11</strong></td></tr>
+        </tbody>
+      </table>
+      <p><strong>相对优化前的改善</strong>（全量 demo）：<span class="num">285.1 → 201.4ms，省 83.7ms / 29%</span>；逐档为 5% / 9% / 10% / 29% —— 越大的 DOM 收益越明显，符合「成本摊在逐节点颜色计算上」的判断。dev 与 prod min 差异在测量抖动范围内。</p>
+      <p><strong>真实文章量级</strong>（回归正文 471 节点，落在 15~30 case 档）：现在与 online 差约 <span class="num">5~8ms（×1.07~1.08）</span>，基本无感。</p>
+
+      <h4>非耗时维度（全量 demo）</h4>
+      <table>
+        <thead><tr><th>指标</th><th>online</th><th>优化前</th><th>现在</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>prod 产物体积</td><td class="num">180,346 B</td><td class="num">226,833 B</td><td class="num">228,598 B</td><td>+48KB（+27%），来自 v2 重构与 <code>colorjs.io</code>；缓存只多约 1.8KB</td></tr>
+          <tr><td>生成 CSS 规则数</td><td class="num">1,218</td><td class="num">1,250</td><td class="num">1,250</td><td>本轮优化未改变输出样式</td></tr>
+          <tr><td>生成 CSS 长度</td><td class="num">213,496</td><td class="num">216,364</td><td class="num">217,436</td><td>差异来自业务改动，非本轮</td></tr>
+          <tr><td>expando 数量</td><td class="num">19,424</td><td class="num">20,501</td><td class="num">20,501</td><td>一致</td></tr>
+          <tr><td><code>getBoundingClientRect</code></td><td class="num">4,375</td><td class="num">4,376</td><td class="num">4,376</td><td>一致，两版相同</td></tr>
+          <tr><td>补色 class 节点</td><td class="num">169</td><td class="num">170</td><td class="num">170</td><td>一致</td></tr>
+          <tr><td>对外 API 数</td><td class="num">6</td><td class="num">12</td><td class="num">13</td><td>online 是重构前快照；最新多出的 1 个是 <code>clearCache()</code>（见 §10.7），不影响 run</td></tr>
+          <tr><td>run 净增 heap（3 轮中位数）</td><td class="num">1,519 KB</td><td class="num">5,074 KB</td><td class="num">5,125 KB</td><td>v2 整体高于 online，主要是颜色库与对象数量差异；本轮缓存上限 80KB 淹没在抖动里</td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        <strong>口径提醒</strong>：本节与 §3.1 的绝对值不同（如 online <span class="num">187.2 → 181.7ms</span>、优化前 <span class="num">297.3 → 285.1ms</span>），是不同批次的环境抖动；<strong>对比结论与倍数关系一致</strong>。同批次内比较（本节）最可信。另外曾有一次辅助脚本把 GC + 等待插在 DOM 注入与 <code>run</code> 之间，把首次样式计算预热移出计时区间，测出 72/184/94ms 的偏低值，该口径已弃用。
+      </div>
+      <div class="ok">
+        <strong>最终结论</strong>：全量 demo 从 <span class="num">×1.57</span> 收敛到 <span class="num">×1.11</span>（101ms 差距缩到 19.7ms）；真实文章量级 <span class="num">×1.07~1.08</span>、差 5~8ms。剩余差距是 v2 重构带来的常数开销，不是近期业务改动、也不是本轮优化未做干净。
+      </div>
+      <h3>3.5 阶段对比：四项优化后 vs online（同批次重测）</h3>
+      <p>#2 + #3 落地后（<strong>256 FIFO / #4 之前</strong>）的阶段对比。用同一批次、交替版本顺序重测六个版本，四档 DOM 规模，每格 3 次取中位数。之后的最终态见 §3.6。单位 ms：</p>
+      <table>
+        <thead><tr><th>规模</th><th>online</th><th>优化前</th><th>优化 A 后</th><th>B+抽取后</th><th>最新 dev</th><th>最新 prod</th><th>优化前/online</th><th>最新/online</th></tr></thead>
+        <tbody>
+          <tr><td>5 case / 186 节点</td><td class="num">27.1</td><td class="num">32.5</td><td class="num">30.2</td><td class="num">30.4</td><td class="num">29.3</td><td class="num">28.0</td><td>×1.20</td><td><strong>×1.08</strong></td></tr>
+          <tr><td>15 case / 505 节点</td><td class="num">70.9</td><td class="num">82.8</td><td class="num">78.6</td><td class="num">76.3</td><td class="num">77.6</td><td class="num">74.0</td><td>×1.17</td><td><strong>×1.09</strong></td></tr>
+          <tr><td>30 case / 1081 节点</td><td class="num">91.6</td><td class="num">108.8</td><td class="num">102.1</td><td class="num">98.8</td><td class="num">97.8</td><td class="num">93.4</td><td>×1.19</td><td><strong>×1.07</strong></td></tr>
+          <tr><td>69 case / 7114 节点</td><td class="num">191.0</td><td class="num">300.7</td><td class="num">252.7</td><td class="num">211.2</td><td class="num"><strong>201.9</strong></td><td class="num">203.8</td><td>×1.57</td><td><strong>×1.06</strong></td></tr>
+        </tbody>
+      </table>
+      <p><strong>收敛过程</strong>（全量 demo，相对 online 的倍数）：<span class="num">×1.57（优化前）→ ×1.33（A 后）→ ×1.11（B+抽取后）→ ×1.06（+#2+#3）</span>。相对优化前累计省 <span class="num">98.8ms / 33%</span>；最终与 online 只差 <span class="num">+10.9ms</span>。</p>
+      <p><strong>真实文章量级</strong>（回归正文 471 节点，落在 15~30 case 档）：<span class="num">×1.07~1.09、差 5~8ms</span>，基本无感。小 DOM 的倍数反而略高于全量，因为固定初始化成本占比更大（online 只暴露 6 个 API，v2 有 12 个）。</p>
+
+      <h4>最终态非耗时维度（全量 demo）</h4>
+      <table>
+        <thead><tr><th>指标</th><th>online</th><th>优化前</th><th>最新</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>prod 产物体积</td><td class="num">180,346 B</td><td class="num">226,833 B</td><td class="num">228,892 B</td><td>+48.5KB（+27%）；四项缓存/抽取累计只多约 2.1KB</td></tr>
+          <tr><td>生成 CSS 规则数</td><td class="num">1,218</td><td class="num">1,250</td><td class="num">1,250</td><td>优化未改变输出样式</td></tr>
+          <tr><td>生成 CSS 长度</td><td class="num">213,496</td><td class="num">216,364</td><td class="num">217,436</td><td>差异来自业务改动，非本轮</td></tr>
+          <tr><td>expando 数量</td><td class="num">19,424</td><td class="num">20,501</td><td class="num">20,501</td><td>一致</td></tr>
+          <tr><td><code>getBoundingClientRect</code></td><td class="num">4,375</td><td class="num">4,376</td><td class="num">4,376</td><td>一致，两版相同</td></tr>
+          <tr><td>补色 class 节点</td><td class="num">169</td><td class="num">170</td><td class="num">170</td><td>一致</td></tr>
+          <tr><td>对外 API 数</td><td class="num">6</td><td class="num">12</td><td class="num">13</td><td>online 是重构前快照；最新多出的 1 个是 <code>clearCache()</code>（见 §10.7），不影响 run</td></tr>
+          <tr><td>缓存常驻上限</td><td class="muted">—</td><td class="muted">0</td><td class="num">约 149 → 73.6 KB</td><td>512 项时期三点法实测约 149KB（§10.3）；最终 256 项 FIFO 后约 73.6KB（§10.4）</td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        <strong>口径与可比性</strong>：本节与 §3.4 的绝对值不同（如 online <span class="num">181.7 → 191.0ms</span>、优化前 <span class="num">285.1 → 300.7ms</span>），是不同批次的环境抖动；倍数关系与收敛结论一致。<strong>同一批次内比较最可信</strong>。另外 online 是重构前的线上对比快照（6 个 API），不含 border-image fill / JND / validate 等 v2 能力，功能更少的版本天然更轻，剩余 ×1.06 主要是 v2 重构的常数开销。
+      </div>
+      <div class="note">
+        <strong>阶段结论（后续已被 §3.6 刷新）</strong>：全量 demo 差距从 <span class="num">×1.57 / 101ms</span> 收敛到 <span class="num">×1.06 / 10.9ms</span>；真实文章量级 <span class="num">×1.07~1.09</span>、差 5~8ms。四项优化均为热路径缓存/短路，输出样式零差异，代价是缓存常驻上限（512 项时期约 149KB；最终 256 项 FIFO，约 <span class="num">73.6KB</span>，见 §10.4）。
+      </div>
+      <h3>3.6 最终态 vs online（256 FIFO + #4 落地后，同批次重测）</h3>
+      <p>2026-11-25 提交 <code>cf4cd5b</code> 后，缓存策略收敛为 256 FIFO、#4 方案 A 也已落地。用<strong>同一批次、交替版本顺序、5 次中位数</strong>重测五个版本：online / 优化前 / 四项优化后 / 最新 dev / 最新 prod min；四档 DOM 规模。单位 ms：</p>
+      <table>
+        <thead><tr><th>规模</th><th>online</th><th>优化前</th><th>四项优化后</th><th>最新 dev</th><th>最新 prod</th><th>优化前/online</th><th>最新/online</th><th>差距</th></tr></thead>
+        <tbody>
+          <tr><td>5 case / 186 节点</td><td class="num">26.3</td><td class="num">30.4</td><td class="num">28.8</td><td class="num">28.0</td><td class="num">28.4</td><td>×1.16</td><td><strong>×1.06</strong></td><td>+1.7ms</td></tr>
+          <tr><td>15 case / 505 节点</td><td class="num">69.8</td><td class="num">81.6</td><td class="num">72.4</td><td class="num">71.3</td><td class="num">70.2</td><td>×1.17</td><td><strong>×1.02</strong></td><td>+1.5ms</td></tr>
+          <tr><td>30 case / 1081 节点</td><td class="num">92.0</td><td class="num">108.0</td><td class="num">93.5</td><td class="num">93.1</td><td class="num">94.2</td><td>×1.17</td><td><strong>×1.01</strong></td><td>+1.1ms</td></tr>
+          <tr><td>69 case / 7114 节点</td><td class="num">187.4</td><td class="num">296.1</td><td class="num">199.8</td><td class="num"><strong>194.6</strong></td><td class="num">192.8</td><td>×1.58</td><td><strong>×1.04</strong></td><td>+7.2ms</td></tr>
+        </tbody>
+      </table>
+      <p><strong>收敛过程</strong>（全量 demo，相对 online）：<span class="num">×1.58（优化前）→ ×1.07（四项优化后）→ ×1.04（最终）</span>。相对优化前累计省 <span class="num">101.5ms / 34%</span>；与 online 只差 <span class="num">7.2ms</span>。</p>
+      <p><strong>真实文章量级</strong>（回归正文 471 节点，落在 15~30 case 档）：<span class="num">×1.01~1.02、差 1~2ms</span>，已基本追平。相比 §3.5 的 ×1.07~1.09，这一步的改善来自 #4（<code>mixColors</code> 调用减半、−3.9ms）与同批次环境差异 —— 两者不能简单相加，以本节同批次数据为准。</p>
+
+      <h4>最终态非耗时维度（全量 demo，本批次复测）</h4>
+      <table>
+        <thead><tr><th>指标</th><th>online</th><th>优化前</th><th>最新</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>prod 产物体积</td><td class="num">180,346 B</td><td class="num">226,833 B</td><td class="num">228,898 B</td><td>+48.6KB（+27%）；全部缓存 / <code>Cache</code> 抽取 / #4 合计只多约 2.1KB</td></tr>
+          <tr><td>生成 CSS 规则数</td><td class="num">1,218</td><td class="num">1,250</td><td class="num">1,250</td><td>优化未改变输出样式</td></tr>
+          <tr><td>生成 CSS 长度</td><td class="num">213,496</td><td class="num">216,364</td><td class="num">217,436</td><td>差异来自业务改动，非本轮</td></tr>
+          <tr><td>expando 数量</td><td class="num">19,424</td><td class="num">20,501</td><td class="num">20,501</td><td>一致</td></tr>
+          <tr><td><code>getBoundingClientRect</code></td><td class="num">4,375</td><td class="num">4,376</td><td class="num">4,376</td><td>一致，两版相同</td></tr>
+          <tr><td>补色 class 节点</td><td class="num">169</td><td class="num">170</td><td class="num">170</td><td>一致</td></tr>
+          <tr><td>对外 API 数</td><td class="num">6</td><td class="num">12</td><td class="num">13</td><td>online 是重构前快照；最新多出的 1 个是 <code>clearCache()</code>（见 §10.7），不影响 run</td></tr>
+          <tr><td>缓存常驻上限</td><td class="muted">—</td><td class="muted">0</td><td class="num">约 73.6 KB</td><td>三个 <code>Cache</code>（256 项），三点法实测，见 §10.4</td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        <strong>口径与可比性</strong>：本节与 §3.4 / §3.5 的绝对值不同（如 online <span class="num">181.7 → 191.0 → 187.4ms</span>、优化前 <span class="num">285.1 → 300.7 → 296.1ms</span>），是不同批次的环境抖动；倍数关系与收敛结论一致。<strong>同一批次内比较最可信</strong>。另外 online 是重构前的线上对比快照（6 个 API），不含 border-image fill / JND / validate 等 v2 能力，功能更少的版本天然更轻，剩余 ×1.04 主要是 v2 重构的常数开销。
+      </div>
+      <div class="ok">
+        <strong>最终结论</strong>：全量 demo 差距从 <span class="num">×1.58 / 108.7ms</span> 收敛到 <span class="num">×1.04 / 7.2ms</span>；真实文章量级 <span class="num">×1.01~1.02</span>、差 1~2ms。全部优化（同空间快路径、三个缓存、#4 减少调用次数）均为热路径改动，输出样式零差异，代价是约 <span class="num">73.6KB</span> 的缓存常驻上限。
+      </div>
+    </section>
+
+    <section id="history">
+      <h2>四、归因一：跃迁定位</h2>
+      <p>用 <code>git show &lt;commit&gt;:dist/darkmode.min.js</code> 取出各提交的 prod 产物，跑同一份 DOM（30 case / 全量 69 case），3 次取中位数：</p>
+      <table>
+        <thead><tr><th>提交</th><th>30 case（1081 节点）</th><th>69 case（7114 节点）</th></tr></thead>
+        <tbody>
+          <tr><td>online 对比版</td><td class="num">91.5ms</td><td class="num">187.6ms</td></tr>
+          <tr><td><code>65fb6e4</code> release v1.2.2</td><td class="num">92.6ms</td><td class="num"><strong>184.4ms</strong></td></tr>
+          <tr><td><code>aad3c67</code> release v2.0.0</td><td class="num">108.8ms</td><td class="num"><strong>296.9ms</strong></td></tr>
+          <tr><td><code>18f5761</code> refactor</td><td class="num">109.9ms</td><td class="num">293.3ms</td></tr>
+          <tr><td><code>908d1d4</code> refactor</td><td class="num">111.0ms</td><td class="num">298.8ms</td></tr>
+          <tr><td><code>60992ad</code> optimization</td><td class="num">110.0ms</td><td class="num">296.6ms</td></tr>
+          <tr><td><code>9a32744</code> optimization</td><td class="num">109.8ms</td><td class="num">294.0ms</td></tr>
+          <tr><td>当时工作区</td><td class="num">108.4ms</td><td class="num">302.5ms</td></tr>
+        </tbody>
+      </table>
+      <div class="ok">
+        <strong>结论</strong>：<code>v1.2.2 → v2.0.0</code> 一次性涨了约 <span class="num">112ms</span>；之后所有提交（含最近那轮 border-image fill / JND 改动）都在 <span class="num">293~302ms</span> 波动，<strong>没有引入可测量的回退</strong>。
+      </div>
+      <p>那次提交是 JS→TS 大重构：<code>src/modules/sdk.js 679 行 → sdk.ts 936 行</code>，新增 <code>validator.ts</code>，重写 <code>plugins.ts</code> / <code>cssUtils.ts</code> / <code>color.ts</code>，共 <code>+2593 / −1519</code> 行。但 TS 编译后 JS 等价，本身不该变慢 —— 真正原因是重构同时换了颜色库。</p>
+    </section>
+
+    <section id="rootcause">
+      <h2>五、归因二：根因拆解</h2>
+
+      <h3>5.1 颜色库替换：单次成本 ×13</h3>
+      <table>
+        <thead><tr><th></th><th>v1.2.2</th><th>v2.0.0</th></tr></thead>
+        <tbody>
+          <tr><td>依赖</td><td><code>color@3.1.2</code> + <code>color-blend</code> + <code>color-name</code></td><td><code>colorjs.io@0.6.1</code> + <code>color-blend</code> + <code>color-name@2</code></td></tr>
+          <tr><td><code>ColorParser</code></td><td><code>Color(color)</code>，纯数值通道运算</td><td><code>new ColorJS(color)</code>，带色彩空间/色域解析</td></tr>
+          <tr><td>通道读取</td><td>直接取对象字段</td><td><code>getCoords(color, space) → color.to(space)</code></td></tr>
+          <tr><td>颜色模块</td><td><code>color.js</code></td><td><code>color.ts</code> 新增 280 行、10 个导出函数</td></tr>
+        </tbody>
+      </table>
+      <p>微基准（每组 4 个色对，µs / 次）：</p>
+      <table>
+        <thead><tr><th>API</th><th>v1.2.2</th><th>v2.0.0</th><th>倍数</th></tr></thead>
+        <tbody>
+          <tr><td><code>getContrast</code></td><td class="num">3.8µs</td><td class="num">50.6µs</td><td><strong>×13</strong></td></tr>
+          <tr><td><code>getDmBgColor</code></td><td class="muted">（无此 API）</td><td class="num">32.8µs</td><td>—</td></tr>
+          <tr><td><code>getDmFontColor</code></td><td class="muted">（无此 API）</td><td class="num">33.8µs</td><td>—</td></tr>
+        </tbody>
+      </table>
+
+      <h3>5.2 调用次数放大：×3 ~ ×54</h3>
+      <p>给两个历史 dev bundle 的 <code>ColorParser</code> / <code>mixColors</code> / <code>getCoords</code> / <code>getHslArray</code> / <code>getRgbArray</code> / <code>colorToCssString</code> 打点，全量 demo：</p>
+      <table>
+        <thead><tr><th>函数</th><th>v1.2.2</th><th>v2.0.0</th><th>倍数</th></tr></thead>
+        <tbody>
+          <tr><td><code>ColorParser</code></td><td class="num">14,749</td><td class="num">53,549</td><td>×3.6</td></tr>
+          <tr><td><code>mixColors</code></td><td class="num">208</td><td class="num">11,248</td><td><strong>×54</strong></td></tr>
+          <tr><td><code>getCoords</code>（<code>to()</code> 调用）</td><td class="muted">0</td><td class="num">47,896</td><td>新增</td></tr>
+          <tr><td><code>getHslArray</code></td><td class="muted">0</td><td class="num">5,073</td><td>新增</td></tr>
+          <tr><td><code>colorToCssString</code></td><td class="muted">0</td><td class="num">9,010</td><td>新增</td></tr>
+          <tr><td><code>getContrast</code></td><td class="muted">0</td><td class="num">71</td><td>新增</td></tr>
+        </tbody>
+      </table>
+      <p>源码侧也一致：<code>sdk</code> 里 <code>ColorParser</code> 调用点 13→18、<code>mixColors</code> 4→12、通道读取 6→18，并新增 <code>_inheritNodes</code>（13 处引用）做继承传递、渐变混合、expando 同步。</p>
+
+      <h3>5.3 短路实验量化（v2.0.0 dev bundle 注入副本）</h3>
+      <table>
+        <thead><tr><th>实验</th><th>原版</th><th>短路后</th><th>回落</th></tr></thead>
+        <tbody>
+          <tr><td><code>getCoords</code> 直接返回 <code>color.coords</code>（跳过 <code>to()</code>）</td><td class="num">297.2ms</td><td class="num">224.9ms</td><td><strong>−72ms</strong>（占增量 65%）</td></tr>
+          <tr><td><code>ColorParser</code> 字符串入参缓存（共享实例版，仅作归因）</td><td class="num">299.3ms</td><td class="num">244.2ms</td><td>−55ms</td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        这两个数字<strong>高度重叠、不能相加</strong>：都是同一批颜色解析链路，只是切入点不同（一个短路空间转换、一个短路字符串解析）。它们共同指向「颜色解析是主热点」。
+      </div>
+      <p>剩下的约 <span class="num">40ms</span> 来自调用次数放大（<code>mixColors</code>、继承传递、expando 同步）以及新增的校验/渐变路径。</p>
+
+      <h3>5.4 同空间命中率（优化 A 的依据）</h3>
+      <p>给 <code>getCoords</code> 打点统计 <code>color.spaceId</code> 与请求的 <code>space</code>：</p>
+      <pre><code>total = 48,499
+same  = 42,923   (88.5%)
+diff  =  5,576
+  srgb-&gt;hsl  4,092
+  hsl -&gt;srgb  1,476
+  lch/oklch/lab/oklab -&gt;srgb  各 2</code></pre>
+      <p>8 类色值（<code>rgb</code> / <code>hex</code> / <code>rgba</code> / <code>hsl</code> / srgb 构造 / hsl 构造 / <code>lab</code> / <code>oklch</code>）实测：同空间下 <code>color.coords</code> 与 <code>to(space).coords</code> <strong>逐位一致</strong>；只有异空间才需要真转换。这就是优化 A 的立足点。</p>
+    </section>
+
+    <section id="opt1">
+      <h2>六、优化 A：<code>getCoords</code> 同空间快路径 <span class="badge">已提交 d6c0f7c</span></h2>
+      <h3>6.1 改动</h3>
+      <p><code>src/modules/color.ts</code>：</p>
+      <pre><code>// 取指定空间的通道值。同空间时 color.coords 与 to(space).coords 逐位一致，直接用前者，
+// 绕开 colorjs.io to() 的色彩空间转换（run 里约 88% 的调用是同空间，这是最热路径）；
+// 异空间才真做转换，to() 在无法转换时返回 null
+const getCoords = (color: ColorInstance, space: string): number[] =&gt; {
+  if (color.spaceId === space || color.space?.id === space) return color.coords as number[];
+  return (color.to(space)?.coords || [0, 0, 0]) as number[];
+};</code></pre>
+
+      <h3>6.2 效果（同 DOM / 同配置，3 次中位数）</h3>
+      <table>
+        <thead><tr><th>规模</th><th>改前</th><th>改后</th><th>收益</th></tr></thead>
+        <tbody>
+          <tr><td>15 case / 505 节点</td><td class="num">77.9ms</td><td class="num">73.6ms</td><td>−4.3ms / 6%</td></tr>
+          <tr><td>30 case / 1081 节点</td><td class="num">109.2ms</td><td class="num">101.4ms</td><td>−7.8ms / 7%</td></tr>
+          <tr><td>69 case / 7114 节点</td><td class="num">301.9ms</td><td class="num"><strong>249.4ms</strong></td><td><strong>−52.5ms / 17%</strong></td></tr>
+        </tbody>
+      </table>
+      <p>相对 online 基线（188.7ms），全量 demo 差距从 ×1.60 收窄到 <strong>×1.32</strong>。</p>
+
+      <h3>6.3 正确性验证</h3>
+      <ul class="tight">
+        <li>公开 API 逐值对比 11 类色值（<code>getDmBgColor</code> / <code>getDmFontColor</code> / <code>getContrast</code> / <code>colorToCssString</code>，含 <code>lab</code>、<code>oklch</code>、<code>display-p3</code>、<code>transparent</code>、<code>rgba(0,0,0,0.004)</code>）：<strong>0 差异</strong>；</li>
+        <li>demo 全量 computed diff（7115 节点 × 9 属性）：<strong>0</strong>；</li>
+        <li>demo <code>validate</code> 68 条 / 角标 68，无 pageerror；</li>
+        <li>文章回归 7 项前后完全一致；</li>
+        <li>tsc / eslint / dev+prod 构建通过，<code>d.ts</code> 双份一致、全 LF。</li>
+      </ul>
+      <p><span class="tag-a">提交</span> <code>d6c0f7c perf: getCoords 同空间时直接取 coords，绕开 colorjs.io 的色彩空间转换</code>（2026-11-23 17:30:11，3 files，+13/−5）。</p>
+    </section>
+
+    <section id="opt2">
+      <h2>七、优化 B：<code>ColorParser</code> 安全缓存 <span class="badge">未提交</span></h2>
+
+      <h3>7.1 风险：不能直接复用实例</h3>
+      <p><code>mixColors</code> 单元素时直接 <code>return ColorParser(filterColors[0])</code>，而 <code>sdk.ts</code> 的 <code>mixOpaqueBgColor</code> 会写 <code>mixed.alpha = 1</code>。若缓存命中时返回<strong>同一个</strong> <code>ColorJS</code> 实例，这次写入会污染缓存里后续所有取用 —— 静默错误，全量 computed diff 未必立刻暴露。</p>
+      <div class="note">
+        <strong>安全版设计</strong>：只缓存不可变解析快照 <code>{ space, coords, alpha }</code>，命中时用 <code>new ColorJS(space, [c0,c1,c2], alpha)</code> 构造<strong>新实例</strong>。13 类色值实测「解析 → 快照 → 重建」逐位等价。
+      </div>
+
+      <h3>7.2 实现要点</h3>
+      <ul class="tight">
+        <li>只缓存<strong>字符串</strong>入参；<code>ColorInstance</code> 直接返回（本来就是实例）、RGBA 对象照旧构造；</li>
+        <li>非法色值走 <code>catch</code>，不入缓存（重复解析仍会打日志，行为不变）；</li>
+        <li>上限 <code>512</code>、FIFO 淘汰最早插入项（初版配置；最终上限 256、策略仍 FIFO，见 §10.4）；</li>
+        <li><code>clearColorCache()</code> 从 <code>color.ts</code> 导出，在 <code>darkmode.ts</code> 的 <code>reset()</code> 里调用；</li>
+        <li>快照类型与 <code>colorjs.io</code> 对齐：<code>coords: [number|null, number|null, number|null]</code>、<code>alpha: number|null</code>。</li>
+      </ul>
+
+      <h3>7.3 命中率与效果</h3>
+      <table>
+        <thead><tr><th>指标</th><th>值</th></tr></thead>
+        <tbody>
+          <tr><td>字符串入参调用</td><td class="num">9,248 次（总 <code>ColorParser</code> 53,549 次）</td></tr>
+          <tr><td>缓存命中 / 未命中</td><td class="num">8,592 / 656（<strong>93% 重复</strong>）</td></tr>
+          <tr><td>单次 demo run</td><td class="num">245.0ms → 211.6ms（<strong>−33ms / 13%</strong>）</td></tr>
+          <tr><td>与优化 A 叠加（相对最初基线）</td><td class="num">294.9ms → 203.5ms（<strong>−91.4ms / 31%</strong>）</td></tr>
+          <tr><td>505 / 1081 节点</td><td class="num">71.6 → 70.3ms / 106.4 → 93.7ms</td></tr>
+        </tbody>
+      </table>
+
+      <h3>7.4 正确性验证</h3>
+      <ul class="tight">
+        <li>公开 API 逐值 15 类色值 × 重复调用 2 次（检测缓存污染）：<strong>0 差异</strong>，非法值日志次数两版一致；</li>
+        <li>demo 全量 computed diff：<strong>0</strong>；</li>
+        <li>700 色值 × 重复 <code>run</code>、<code>reset()</code>：无异常，重复 run 耗时稳定（11.0 / 10.1 / 11.9ms）；</li>
+        <li>缓存上限打满（800 个色值 → 512 项；最终配置为 256 项）、重复命中不增长、<code>reset()</code> 后归 0；</li>
+        <li>文章回归 7 项、validate 68 / 角标 68、tsc / eslint / 构建全通过。</li>
+      </ul>
+    </section>
+
+    <section id="memory">
+      <h2>八、内存专题</h2>
+
+      <h3>8.1 测量方法</h3>
+      <p>Playwright + CDP：<code>Performance.enable</code> → <code>HeapProfiler.collectGarbage</code> 强制 GC → <code>Performance.getMetrics</code> 读 <code>JSHeapUsedSize</code>。启动加 <code>--js-flags=--expose-gc</code>。</p>
+      <div class="note">
+        <strong>关键：三点法</strong>。直接比较「填缓存前 / 后」会被 V8 把 bundle 初始开销一起 GC 掉（实测基线 5121KB → 1953KB，算出负增量）。正确做法是取 <code>h1 − h2</code>：填入后 heap 减去 <code>clear()</code> 之后的 heap，差值才是缓存本身的常驻，剔除了同一批调用产生的其它常驻对象。测量前要预热 V8 堆。
+      </div>
+
+      <h3>8.2 缓存结构本身 <span class="muted">（512 项 FIFO 时期测量）</span></h3>
+      <p>把模块内 <code>colorCache</code> 暴露到 <code>window</code>，先 <code>run()</code> 让 <code>config.hasInit</code> 为真（否则 <code>getDmBgColor</code> 直接 <code>return null</code>，缓存根本填不进去），再批量调用不同色值：</p>
+      <table>
+        <thead><tr><th>请求色值数</th><th>实际条目</th><th>缓存净增</th></tr></thead>
+        <tbody>
+          <tr><td>100</td><td class="num">151</td><td class="num">22.2KB</td></tr>
+          <tr><td>300</td><td class="num">512（触顶）</td><td class="num">79.9KB</td></tr>
+          <tr><td>600</td><td class="num">512（触顶）</td><td class="num">80.0KB</td></tr>
+        </tbody>
+      </table>
+      <div class="note">以下为 <strong>512 项 FIFO 时期</strong>的测量。最终配置（256 项 FIFO、<code>Cache</code> 类）三点法实测三个缓存打满约 <span class="num">73.6KB</span>；中间曾试 256 项 LFU（约 87.3KB）与「带 hits 记录的 256 FIFO」（约 83.6KB），均见 §10.4。</div>
+      <p><strong>上限约 80KB，单项约 160 字节。</strong> 实际 <code>run</code> 后的条目数：505 节点 101 项 ≈ 15.8KB；1081 节点 147 项 ≈ 23.0KB；7114 节点 512 项 ≈ 80.0KB。重复 <code>run</code> 不再增长（硬上限），<code>reset()</code> 后归零。</p>
+
+      <h3>8.3 端到端进程 heap 反而下降</h3>
+      <table>
+        <thead><tr><th>场景</th><th>改前（无缓存）</th><th>改后（有缓存）</th><th>差</th></tr></thead>
+        <tbody>
+          <tr><td>1000 色值节点，run 净增（3 轮中位数）</td><td class="num">1998.5KB</td><td class="num">1874.6KB</td><td><strong>−123.9KB</strong></td></tr>
+          <tr><td>全量 demo，run 1 次后</td><td class="num">7038.4KB</td><td class="num">6668.4KB</td><td>−370.0KB</td></tr>
+          <tr><td>全量 demo，run 5 次后</td><td class="num">7135.9KB</td><td class="num">6759.6KB</td><td>−376.3KB</td></tr>
+        </tbody>
+      </table>
+      <p>原因：缓存命中后不再走 <code>new ColorJS(string)</code> 的字符串解析，少分配大量临时对象/中间字符串，GC 时 V8 堆水位更低，这部分收益超过缓存的 80KB 常驻。</p>
+      <div class="ok">
+        <strong>回答「内存上涨多少」</strong>：缓存新增常驻上限 <span class="num">80KB</span>（真实文章量级 <span class="num">16~23KB</span>）；进程净内存没有上涨，反而下降约 <span class="num">124~376KB</span>。后者的绝对值受 V8 堆扩张策略影响、跨机器会变，上限 80KB 才是硬边界。
+      </div>
+    </section>
+
+    <section id="refactor">
+      <h2>九、代码组织：抽出 <code>src/modules/cache.ts</code> <span class="badge">未提交</span></h2>
+      <p>按用户要求把缓存逻辑单独成文件。设计成<strong>通用有界缓存工具</strong>（不绑定颜色领域），便于以后异空间转换缓存复用：</p>
+      <pre><code>// src/modules/cache.ts
+export default class Cache&lt;K, V&gt; {
+  private readonly max: number;
+  private readonly store = new Map&lt;K, V&gt;();
+  constructor(max: number) { this.max = Math.max(1, max); }
+  get size(): number { return this.store.size; }
+  get(key: K): V | undefined { return this.store.get(key); }
+  set(key: K, value: V): void {
+    if (this.store.size &gt;= this.max) {
+      const oldest = this.store.keys().next().value;
+      if (oldest !== undefined) this.store.delete(oldest);
+    }
+    this.store.set(key, value);
+  }
+  clear(): void { this.store.clear(); }
+}</code></pre>
+      <p>职责划分：</p>
+      <ul class="tight">
+        <li><code>cache.ts</code>：容量上限、FIFO 淘汰、<code>get</code>/<code>set</code>/<code>clear</code>/<code>size</code>（类名 <code>Cache</code>；中间试过 LFU 后回退，见 §10.4）；</li>
+        <li><code>color.ts</code>：领域类型 <code>ColorSnapshot</code>、三个 <code>Cache</code> 实例（上限由 <code>CACHE_MAX_SIZE</code> 统一配置，初版 512、现为 256）、命中时重建 <code>ColorJS</code> 的逻辑；</li>
+        <li><code>clearColorCache</code> 仍从 <code>color.ts</code> 导出，<code>darkmode.ts</code> 的 import 和 <code>reset()</code> 调用<strong>一行未改</strong>。</li>
+      </ul>
+      <p>抽取前后验证：11 类公开 API 逐值 0 差异、全量 computed diff 0、缓存上限/reset 行为一致、性能 ±1ms（505 节点 71.6→72.0ms、7114 节点 203.2→202.4ms）、文章回归 7 项一致。</p>
+      <div class="note">
+        <code>src/modules/cache.ts</code> 是<strong>新增未跟踪文件</strong>，提交时必须显式 <code>git add</code>，否则会漏。
+      </div>
+    </section>
+
+    <section id="todo">
+      <h2>十、剩余优化项清单</h2>
+      <p>初版清单基于<strong>优化 A 之后</strong>（基线约 245ms）；2026-11-23 在 A+B+抽取 落地后（基线约 203ms）重测一批候选；<strong>2026-11-25（提交 <code>ea9351e</code> 后、缓存策略调整前）又对 #4/#5/#6 做了一次交替顺序 5 次中位数的复核</strong>，下表中「上限」列为该次结果。所有数字均为注入副本实测、全量 demo 7114 节点。</p>
+
+      <h3>10.1 当前版本剩余热点分布</h3>
+      <p>打点统计（快路径只减少了单次成本，<strong>调用次数没有下降</strong>）：</p>
+      <table>
+        <thead><tr><th>函数</th><th>505 节点</th><th>7114 节点</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>ColorParser</code></td><td class="num">5,754</td><td class="num">54,348</td><td>字符串入参 9,248 次、仅 655 个不同色值（缓存已覆盖）</td></tr>
+          <tr><td><code>getCoords</code></td><td class="num">4,492</td><td class="num">48,499</td><td>同空间 88.5% 已被快路径短路</td></tr>
+          <tr><td><code>getRgbArray</code></td><td class="num">4,230</td><td class="num">43,426</td><td>每次新建数组 + ×255</td></tr>
+          <tr><td><code>mixColors</code></td><td class="num">1,568</td><td class="num">11,356</td><td><strong>单元素占比 0%</strong>，全部走完整混合（v1.2.2 仅 208 次）</td></tr>
+          <tr><td><code>colorToCssString</code></td><td class="num">484</td><td class="num">9,446</td><td>每次走 <code>getRgbArray</code> + 格式化</td></tr>
+          <tr><td><code>getHslArray</code></td><td class="num">262</td><td class="num">5,073</td><td>异空间转换，真需要 <code>to('hsl')</code></td></tr>
+          <tr><td><code>parseColorName</code></td><td class="num">151</td><td class="num">2,682</td><td>每次跑含 150+ 颜色名的大正则</td></tr>
+          <tr><td><code>adjustBackgroundBrightness</code></td><td class="muted">—</td><td class="num">717</td><td>上层入口，粗粒度缓存空间有限</td></tr>
+          <tr><td><code>_isInvertGrayColor</code></td><td class="muted">—</td><td class="num">1,246</td><td>同上</td></tr>
+        </tbody>
+      </table>
+
+      <h3>10.2 候选收益（当前版本重测）</h3>
+      <table>
+        <thead><tr><th>#</th><th>优化项</th><th>实测收益</th><th>依据</th><th>风险 / 建议</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td><code>ColorParser</code> 安全缓存</td><td class="tag-a">已做</td><td>93% 重复率，−33ms</td><td>见 §7</td></tr>
+          <tr><td>2</td><td><code>parseColorName</code> 字符串结果缓存</td><td class="tag-a">已做</td><td>2,682 次，色值高度重复；纯函数，语义零风险</td><td>见 §10.3；键含 <code>supportTransparent</code>，复用 <code>Cache</code></td></tr>
+          <tr><td>3</td><td>异空间 <code>to()</code> 结果缓存</td><td class="tag-a">已做</td><td>命中 5,179 / 未命中 397（93%）</td><td>见 §10.3；缓存键含目标/源空间、通道、alpha</td></tr>
+          <tr><td>4</td><td><code>mixColors</code> 减少调用次数（方案 A）</td><td class="tag-a">已做：调用 −48.6%，run −3.9ms</td><td>11,356 次里 7,035 次为「连续同签名」，其中 54% 来自 <code>_inheritNodes</code> 循环内参数与子节点无关的一次重复混合</td><td>见 §10.6。结果缓存路线经实测无收益（−1.3ms），已放弃；共享实例有 <code>alpha</code> 污染风险，见 §10.5</td></tr>
+          <tr><td>5</td><td><code>getRgbArray</code> 通道读取减负</td><td class="num">上限 −3.4ms（202.9→199.5）</td><td>短路实验（2026-11-25 复核）；43,426 次新建数组</td><td>收益小；与 #4 叠加仅到 182ms，说明两者有重叠</td></tr>
+          <tr><td>6</td><td>减少 <code>_inheritNodes</code> 重复展开</td><td class="num">整块短路 −5.4ms（200.3→194.9）</td><td>2026-11-25 复核；返回空数组会改变语义，实际可省更少</td><td>改动面较大（11 处调用点、涉及继承传递语义），低优先</td></tr>
+          <tr><td>7</td><td>产物体积</td><td>不改善 run</td><td>228KB vs 180KB（+48KB），TS 重构 + <code>colorjs.io</code>；缓存只多约 1.8KB</td><td>影响下载/解析；按需引入色彩空间 / tree-shaking</td></tr>
+          <tr><td>8</td><td><code>getBoundingClientRect</code></td><td>不改善差异</td><td>4,376 次，两版相同</td><td>首屏渲染相关，另案</td></tr>
+          <tr><td>—</td><td><code>colorToCssString</code> 缓存</td><td class="tag-d">不建议</td><td>重测 <strong>206.6ms vs 基线 208.3ms</strong>，在噪声内、甚至略慢</td><td>按 coords 拼键的成本高于收益；<code>getRgbArray</code> 已被快路径短路</td></tr>
+          <tr><td>—</td><td>上层函数（<code>adjustBackgroundBrightness</code> / <code>_isInvertGrayColor</code>）粗粒度缓存</td><td class="tag-d">不建议</td><td>仅 717 / 1,246 次，收益空间有限</td><td>色值组合键复杂，且返回对象可能被 mutate</td></tr>
+          <tr><td>—</td><td><code>ColorParser</code> 的 RGBA 对象入参缓存</td><td class="tag-d">负收益</td><td>11,311 次入参仅 481 个不同值，实测 <strong>201.7 → 274.7ms（+73ms）</strong></td><td>命中要重建实例 + 拼键，开销远超原路径；且属性探测会误拦 33,322 次 <code>ColorInstance</code> 入参</td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        <strong>短路实验的读法</strong>：#4 / #5 / #6 的数字是「把整段计算换掉」的耗时上限，<strong>不是可直接落地的收益</strong>（短路改变了语义）。#4 最终走「减少调用次数」落地：调用减半、真实收益 −3.9ms，远低于 −18.8ms 上限；结果缓存路线另经实测仅 −1.3ms，属噪声。
+      </div>
+      <p><strong>建议顺序（2026-11-25 复核后）</strong>：#2 + #3 已完成（§10.3）；#4 已按方案 A 落地（§10.6），结果缓存路线实测无收益已放弃；#5/#6 上限只有 3~5ms，性价比低；#7/#8 属打包与首屏层面，建议配合 profile 再定。</p>
+
+      <h3>10.3 #2 + #3 落地记录（2026-11-23）</h3>
+      <p>两处都用 <code>src/modules/cache.ts</code> 的 <code>Cache</code>（当时类名 <code>BoundedCache</code>）新建实例（<strong>当时上限 512</strong>，最终 256 + FIFO，见 §10.4），并统一纳入 <code>clearColorCache()</code>，由 <code>reset()</code> 一次清掉三个缓存。</p>
+      <ul class="tight">
+        <li><strong>#2 <code>parseColorName</code></strong>：键为 <code>${supportTransparent ? 1 : 0}|${color}</code> —— 同一色值在「是否支持 transparent」时结果不同（渐变 / <code>transparent</code> 会传 <code>true</code>），键必须带该标志。缓存未命中用 <code>!== undefined</code> 判定（结果可能是空串）。</li>
+        <li><strong>#3 异空间 <code>to()</code></strong>：同空间仍走快路径直接返回 <code>color.coords</code>；异空间才按 <code>目标空间|源空间|coords|alpha</code> 缓存 <code>to(space).coords</code>。返回数组只被 <code>getRgbArray</code> / <code>getHslArray</code> 解构读取，写入发生在那两个函数新建的数组上，因此缓存数组不会被 mutate。键拼接对异常入参加 <code>color.coords || []</code> 保护，保持与改前一致的错误行为。</li>
+      </ul>
+      <p><strong>实测拆解</strong>（全量 demo，交替顺序 5 次中位数，完全移除变体）：</p>
+      <table>
+        <thead><tr><th>版本</th><th>耗时</th><th>相对基线</th></tr></thead>
+        <tbody>
+          <tr><td>基线（无 #2/#3）</td><td class="num">209.1ms</td><td>—</td></tr>
+          <tr><td>仅 #3</td><td class="num">200.1ms</td><td>−9.0ms</td></tr>
+          <tr><td>仅 #2</td><td class="num">205.9ms</td><td>−3.2ms</td></tr>
+          <tr><td><strong>#2 + #3（正式）</strong></td><td class="num"><strong>201.9ms</strong></td><td><strong>−7.2ms / 3.4%</strong></td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        实际收益（−7.2ms）低于早期注入副本预估（−11.4ms）：早期实验用裸 <code>Map</code> 包装、无 <code>Cache</code> 的方法调用与容量检查开销，且不同批次有抖动。<strong>#3 是主力，#2 在全量 demo 里约 −3ms</strong> —— demo 的色值大多是 <code>rgb()</code>，不触发颜色名替换。在「800 个颜色名色值」的密集场景里 #2 单独带来 <span class="num">31.4 → 25.6ms（−18%）</span>，说明它对含英文颜色名的文章有效。
+      </div>
+      <p><strong>正确性</strong>：公开 API 逐值 12 类 × 重复调用 0 差异；<code>supportTransparent</code> 两种模式隔离（渐变 / transparent / <code>!important</code> 混用）结果一致；demo 全量 computed diff 0；文章回归 7 项一致；validate 68 条 / 角标 68 不变；三个缓存上限（当时 512 / 1 / 512；最终 256 / 1 / 256）与 <code>reset()</code> 后全归 0 均验证通过。</p>
+      <p><strong>与 online 的最终对比</strong>见 §3.5（全量 demo ×1.06）。<strong>内存</strong>：三点法（填入 → <code>clear()</code> 后差值）测得三个缓存打满约 <span class="num">149KB</span>（512 项时期；最终 256 项 FIFO 后约 73.6KB，见 §10.4）（100 色值时 98.7KB、300 色值时 146.1KB、800 色值时 148.9KB），比单个 <code>colorCache</code> 的 80KB 多约 69KB —— 即新增一个 512 项缓存的代价。进程级 GC 后 heap 的 3 轮中位数差约 +587KB，但样本波动 4828~5583KB，绝对值受 V8 堆扩张策略影响，以三点法的 149KB 为硬边界。</p>
+      <div class="note">
+        曾有一次辅助脚本把 GC + 等待插在 DOM 注入与 <code>run</code> 之间，把首次样式计算预热移出计时区间，测出偏低的耗时；该口径已弃用。本节所有数字均为注入 DOM 与 <code>run</code> 在同一 <code>evaluate</code> 内的受控口径。
+      </div>
+      <h3>10.4 缓存策略调整：最终采用 256 + FIFO，类改名 Cache（2026-11-25）</h3>
+      <p>这一节记录一次「先试 LFU、实测后回退」的过程。最终配置：三个缓存上限从 512 降到 <strong>256</strong>，淘汰策略<strong>保持 FIFO</strong>（淘汰最早插入项），<code>BoundedCache</code> 类改名为 <code>Cache</code>（文件仍是 <code>src/modules/cache.ts</code>）。<code>color.ts</code> 用 <code>CACHE_MAX_SIZE = 256</code> 常量统一配置三个实例，<code>clearColorCache()</code> 与 <code>reset()</code> 不变。</p>
+      <ul class="tight">
+        <li><code>Cache</code> 恢复为 <code>Map&lt;K, V&gt;</code> 直存，<code>get()</code> 不刷新顺序，<code>set()</code> 满容量时取 <code>keys().next().value</code> 淘汰最早项；用 Map 原生 API，保持 ES5 兼容。</li>
+        <li>单测（容量 4）：<code>a,b,c,d</code> 插入后让 a 命中 3 次、b 命中 2 次，再插 <code>e</code>/<code>f</code> → 依次淘汰 <code>a</code>/<code>b</code>，确认命中不改变插入顺序；暴露出的类名确为 <code>Cache</code>。</li>
+        <li>中间版本（256 + LFU）曾把每项改成 <code>{ value, hits }</code>、按累计命中次数淘汰，已整体回退，源码与产物里无 <code>hits</code>/<code>minHits</code>/<code>BoundedCache</code> 残留。</li>
+      </ul>
+      <p><strong>实测对比</strong>（全量 demo 7114 节点；命中率为三缓存合计；常驻内存为 800 个色值填满后三点法 <code>h1 − h2</code>、交替顺序 3 轮中位数）：</p>
+      <table>
+        <thead><tr><th>配置</th><th>命中率</th><th>缓存常驻</th><th>run 耗时（5 次中位数）</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>512 FIFO（初版）</td><td class="num">90.5%</td><td class="num">147.4 KB</td><td class="num">193.7ms</td><td>§10.3 时的配置</td></tr>
+          <tr><td>256 FIFO（带 hits 记录）</td><td class="num">90.0%</td><td class="num">83.6 KB</td><td class="num">200.4ms</td><td>LFU 对照实验时构造的变体，存储结构仍是 <code>{ value, hits }</code></td></tr>
+          <tr><td>256 LFU（试过后回退）</td><td class="num">87.4%</td><td class="num">87.3 KB</td><td class="num">197.0ms</td><td>按累计命中次数淘汰</td></tr>
+          <tr><td><strong>256 FIFO + Cache（最终）</strong></td><td class="num"><strong>90.0%</strong></td><td class="num"><strong>73.6 KB</strong></td><td class="num"><strong>204.4ms</strong></td><td><code>Map&lt;K,V&gt;</code> 直存，去掉 hits 包装对象</td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        <strong>为什么回退 LFU</strong>：同为 256 项，LFU 命中率 87.4% 反而比 FIFO 90.0% 低 2.6pp。打点显示 1,432 次淘汰里有 <strong>1,337 次（93%）淘汰的是 0 命中的新项</strong>：新插入项 <code>hits = 0</code>，缓存一满，下一个新项就会把刚插入、还没来得及被复用的冷项挤掉。而本项目的色值是「按顺序首次出现、短期内复用」，FIFO 让新项至少活过 256 个插入窗口，反而能接住这些复用。LFU 还因留住更长的 <code>coordsCache</code> 键（平均 51.1 vs 41.7 字符）多占约 3.7KB。<br>
+        <strong>最终态的额外收益</strong>：恢复 <code>Map&lt;K,V&gt;</code> 直存后，常驻从「带 hits 的 256 FIFO」83.6KB 降到 <strong>73.6KB</strong>（每项少一个包装对象），命中率 90.0% 不变。相对初版净省约 <strong>74KB</strong> 内存，只掉 0.5pp 命中率，<code>run</code> 耗时变化在批次抖动内。<br>
+        若要让 LFU 生效，可考虑给新项非零初始命中数或引入 LFU-Aging（定期衰减 hits），但需另测；当前按实测结论保留 FIFO。
+      </div>
+      <p><strong>正确性</strong>：公开 API 逐值 15 类 × 重复调用 0 差异；demo 全量 computed diff 0；文章回归 7 项一致；validate 68 / 角标 68；三个缓存上限 256/1/256 与 <code>reset()</code> 后全归 0；tsc / eslint / dev+prod 构建通过，<code>d.ts</code> 双份一致、全 LF。</p>
+
+      <h3>10.5 #4（mixColors）方案评估</h3>
+      <p>此前把 #4 列为「剩余最大项」，依据是短路实验 −18.8ms。为判断能否落地，在缓存策略调整前的最新版本上重新打点并做了两个保持语义的缓存实验：</p>
+      <table>
+        <thead><tr><th>实验</th><th>命中</th><th>computed 差异</th><th>run 耗时（5 次中位数）</th></tr></thead>
+        <tbody>
+          <tr><td>基线</td><td class="muted">—</td><td class="muted">—</td><td class="num">207.2ms</td></tr>
+          <tr><td>结果缓存 + 命中构造新实例</td><td class="num">10,132 / 11,356（89%）</td><td class="num">0</td><td class="num">205.9ms（−1.3ms，噪声内）</td></tr>
+          <tr><td>结果缓存 + 共享实例</td><td class="num">10,286 / 11,356（91%）</td><td class="num">0</td><td class="num">200.1ms（−6.4ms）</td></tr>
+        </tbody>
+      </table>
+      <p>11,356 次调用只有 <strong>1,070 个不同输入签名</strong>（90.6% 重复），缓存价值确实存在；但「按签名缓存 → 命中时 <code>new ColorJS</code> 重建实例」的成本（拼键 + 构造）几乎抵消了省下的 <code>color-blend</code> 计算。共享实例能拿到 −6.4ms，却要面对 <code>mixOpaqueBgColor</code> 写 <code>mixed.alpha = 1</code> 的污染风险（computed diff 0 只说明这次没触发，不保证安全）。</p>
+      <p><strong>当时判断 #4 的可行方向只有两个</strong>：① <strong>减少调用次数</strong> —— 从 11 处 <code>mixColors()</code> 调用点里合并重复混合（渐变、继承传递、expando 同步），不引入缓存键与实例生命周期问题；② <strong>共享不可变结果</strong> —— 把混合结果定义为只读（调用方需要改 alpha 时自行 clone），再配合 <code>Cache</code> 缓存。两者都要先改调用约定，收益上限参考短路实验的 −18.8ms，实际可落地收益需重新测量。<strong>最终按 ① 落地，见 §10.6。</strong></p>
+      <h3>10.6 #4 落地：合并 <code>_inheritNodes</code> 循环内的重复混合（2026-11-25）</h3>
+      <p>按方案 A（减少调用次数、不引入缓存）实施。先按调用栈抽样定位：11,356 次 <code>mixColors</code> 里有 <strong>7,035 次是「连续同签名」</strong>，抽样 243/454（54%）来自 <code>sdk.ts:254</code> —— 它在 <code>this._inheritNodes(el).forEach(dom =&gt; ...)</code> 循环体内，但入参 <code>[parentElementBgColor, ret.newColor || parentTextColor]</code> 只依赖 <code>el</code> 自身，与 <code>dom</code> 无关，每个子节点都在重算同一个混合。</p>
+      <p>改法：把混合提到循环外算一次，结果由子树共享，与 <code>inheritColor</code>（<code>sdk.ts:598</code>）既有的「循环外算一次再写入 expando」写法一致：</p>
+      <pre><code>          // 混合结果与子节点无关（入参只依赖 el 自身），循环外算一次再共享给子树
+          const inheritedColor = mixColors([parentElementBgColor, ret.newColor || parentTextColor]);
+          this._inheritNodes(el).forEach(dom =&gt; {
+            setAttr(dom, COLORATTR, inheritedColor);
+            setAttr(dom, ORIGINAL_COLORATTR, parentTextColor);
+          });</code></pre>
+      <p>安全性核对：全项目对 <code>ColorInstance</code> 的写操作只有 <code>mixOpaqueBgColor</code> 里的 <code>mixed.alpha = 1</code>，作用于它自己新建的 <code>mixColors</code> 结果，不会污染 expando 中共享的实例；<code>getAttr(COLORATTR)</code> 的消费者都只读。且 <code>inheritColor</code> 早已是共享语义，未引入新约定。</p>
+      <p><strong>实测</strong>：</p>
+      <table>
+        <thead><tr><th>指标</th><th>合并前</th><th>合并后</th></tr></thead>
+        <tbody>
+          <tr><td><code>mixColors</code> 调用次数（全量 demo）</td><td class="num">11,356</td><td class="num"><strong>5,833（−48.6%）</strong></td></tr>
+          <tr><td>连续同签名次数</td><td class="num">7,035</td><td class="num">1,512（−79%）</td></tr>
+          <tr><td>run 505 节点（5 次中位数）</td><td class="num">68.8ms</td><td class="num">68.1ms</td></tr>
+          <tr><td>run 1081 节点</td><td class="num">94.0ms</td><td class="num">90.5ms（−3.5ms）</td></tr>
+          <tr><td>run 7114 节点</td><td class="num">201.8ms</td><td class="num"><strong>197.9ms（−3.9ms / 2%）</strong></td></tr>
+          <tr><td>prod min 7114 节点</td><td class="muted">—</td><td class="num">192.8ms</td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        真实收益（−3.9ms）远低于短路实验的 −18.8ms 上限：省下的是 <code>color-blend</code> 计算，但 <code>_inheritNodes</code> 的遍历、<code>setAttr</code> 写入仍在。合并后剩余的 1,512 次连续同签名分散在各「每节点一次」的正常调用点（<code>adjustTextBrightness</code> / <code>mixOpaqueBgColor</code> / <code>inheritColor</code> 等），不存在第二处循环内重复 —— <strong>方案 A 的可合并部分已经吃完</strong>。若还要收益，只能动调用约定（共享不可变结果）或减少遍历本身，属另一个量级的改动。
+      </div>
+      <p><strong>正确性</strong>：公开 API 逐值 15 类 × 重复调用 0 差异；demo 全量 computed diff 0、CSS 长度逐字节相同（217,436）、validate 条数一致；文章回归 7 项一致；demo validate 68 / 角标 68 不变；tsc / eslint / dev+prod 构建通过，<code>d.ts</code> 双份一致、全 LF、无 pageerror。</p>
+      <div class="ok">
+        <strong>本轮 <code>mixColors</code> 优化到此为止</strong>（最终态与 online 的对比见 §3.6）：方案 A 的可合并部分已吃完（−3.9ms），结果缓存路线实测无收益、共享实例路线有 <code>alpha</code> 污染风险，均不采纳。后续若再继续，属于「改调用约定 / 减少 <code>_inheritNodes</code> 遍历」的结构性改动，需重新评估，不在本轮范围内。
+      </div>
+      <h3>10.7 新增对外 API <code>clearCache()</code>（2026-11-25）</h3>
+      <p>缓存此前的清理入口只有 <code>reset()</code> —— 它会同时卸载所有状态、移除注入的样式表、清 DOM 上的私有属性并取消媒体查询监听。但外部有「只想丢弃缓存、不重置算法」的场景（长时间运行的实例主动释放常驻、排查问题时排除缓存影响），因此新增一个独立的 <code>clearCache()</code>。三个缓存都是纯函数结果（键只由色值、色彩空间与 alpha 决定，不含配置项），<strong>配置变更本身不需要调用它</strong>。</p>
+      <p><strong>语义</strong>：只清颜色热路径的三个 <code>Cache</code> 实例（色值解析快照 / 颜色名替换结果 / 异空间转换结果），转调 <code>color.ts</code> 的 <code>clearColorCache()</code>；<strong>不动</strong> config、DOM、已注入的样式表与媒体查询监听，无入参、无返回值。调用后 <code>run</code> / 颜色 API 会按需重新填充缓存。<code>reset()</code> 内部改为调用 <code>clearCache()</code>，保证两个入口行为一致、不会出现「新增缓存忘了清」的漏项。</p>
+      <p>三处声明同步：<code>src/darkmode.ts</code> 的具名导出、<code>src/darkmode.d.ts</code> 的 <code>DarkMode</code> 接口与运行时具名导出声明、以及 <code>dist/darkmode.d.ts</code>（由 <code>npm run pub</code> 复制）。dev 与 prod UMD 产物均暴露该函数，对外 API 数 12 → <strong>13</strong>。</p>
+      <p><strong>验证</strong>：</p>
+      <table>
+        <thead><tr><th>项</th><th>结果</th></tr></thead>
+        <tbody>
+          <tr><td>UMD 暴露（dev / prod）</td><td><code>typeof Darkmode.clearCache === 'function'</code>，API 数均为 13</td></tr>
+          <tr><td>清缓存生效</td><td>填满后 <code>256 / 1 / 256</code> → <code>clearCache()</code> → <code>0 / 0 / 0</code></td></tr>
+          <tr><td>清空后可重建</td><td>再调 <code>getDmBgColor</code> → 缓存重新填充到 <code>7 / 0 / 5</code></td></tr>
+          <tr><td>与 <code>reset()</code> 的关系</td><td>reset 后三个缓存同样归 0，无重复清理逻辑</td></tr>
+          <tr><td>不动其它状态</td><td>调用前后样式表数量 / CSS 长度、<code>html</code> class、节点 class、颜色 API 返回值全部一致</td></tr>
+          <tr><td>输出正确性</td><td>公开 API 逐值 15 类 × 重复调用 0 差异；demo 全量 computed diff 0、CSS 长度 217,436 不变；文章回归 7 项一致；validate 68 / 角标 68</td></tr>
+        </tbody>
+      </table>
+      <div class="note">
+        这个 API 不改变 <code>run</code> 耗时，只是把「清缓存」从 reset 的副作用里独立出来。缓存本身有 256 项硬上限、长期不会无限增长，因此它属于<strong>按需运维接口</strong>（释放常驻 / 排查时排除缓存影响），不是每次 <code>run</code> 的必需步骤；配置变更也不需要调用。
+      </div>
+      <div class="note">
+        <strong>后续演进（2026-12-01）</strong>：该 API 当时尚未正式对外公布，随后改名为 <code>clear()</code> 并扩展为「跑完一次处理后释放算法内存」——除三个颜色缓存外，还清理文字队列 / 背景堆栈（含 pending 区）、<code>domUtils</code> 的 DOM 节点列表、插件模块级 CSS 数组与 SDK 继承目标引用；同时补上 <code>reset()</code> 漏掉的 <code>_inheritTargets</code> / <code>_watcher</code>。仍不动已注入样式表、config、<code>html</code> class 与媒体查询监听，调用后页面表现不变。现在 <code>reset()</code> 也不再经过 <code>clear()</code>：各单例 <code>reset()</code> 内部已各自包含同模块 <code>clear()</code>，只额外单独调 <code>clearColorCache()</code>。详见 <a href="convertbg-optimization.html">convertbg-optimization.html</a> §9.8；本文 §10.7 及前文保留当时的 <code>clearCache()</code> 名称作为历史记录。另：本文多处记录的「demo validate 68 条 / 角标 68」含 60 条 <code>darkmode-expando-mismatch</code> 误报，该规则已于 2026-12-01 收窄（仅检查有内联前景色的节点），当前为 8 条，见 <a href="convertbg-optimization.html">convertbg-optimization.html</a> §9.9。
+      </div>
+    </section>
+
+    <section id="verify">
+      <h2>十一、固定验证流程与回归基准</h2>
+      <p>本轮每个改动都跑同一套验证，后续优化建议沿用：</p>
+      <ol class="tight">
+        <li><strong>类型 / 静态检查</strong>：<code>npx tsc --noEmit -p tsconfig.json</code>、<code>npx eslint src/</code>。</li>
+        <li><strong>构建</strong>：<code>npm run pub</code>（prod min）、<code>npx webpack --config build/dev.config.js</code>（dev）、<code>npm run demo</code> / <code>node build/demo.js</code>。</li>
+        <li><strong>颜色正确性</strong>：公开 API 逐值对比 <code>getDmBgColor</code> / <code>getDmFontColor</code> / <code>getContrast</code> / <code>colorToCssString</code>，色值覆盖 <code>rgb</code>/<code>hex</code>/<code>rgba</code>/<code>hsl</code>/<code>lab</code>/<code>oklch</code>/<code>color(display-p3)</code>/<code>transparent</code>/极小 alpha/非法值，并<strong>重复调用 2 次</strong>检测缓存污染。</li>
+        <li><strong>全量样式 diff</strong>：同 DOM 注入改前/改后 bundle，对比 <code>[root, ...root.querySelectorAll('*')]</code> 的 9 个 computed 属性（<code>color</code>、<code>backgroundColor</code>、<code>backgroundImage</code>、<code>borderTopColor</code>、<code>borderLeftColor</code>、<code>boxShadow</code>、<code>opacity</code>、<code>textShadow</code>、<code>webkitTextFillColor</code>），期望 <strong>0 差异</strong>。</li>
+        <li><strong>文章回归</strong>：<code>npm run dm-check -- "https://mp.weixin.qq.com/s/HhhVc4VB4XszRHEJKcQnyw" -o /tmp/&lt;out&gt;</code>，基准 7 项：<code>471 / 0 / 23 / 17 / validate 0 / 9 屏</code>。</li>
+        <li><strong>UI / 校验</strong>：demo <code>validate()</code> 68 条（1 whitelist + 60 expando-mismatch + 7 low-contrast）、角标 <code>68</code>、无 <code>pageerror</code>。</li>
+        <li><strong>产物一致性</strong>：<code>src/darkmode.d.ts</code> 与 <code>dist/darkmode.d.ts</code> 逐字节一致、全 LF、<code>test/dist/demo.html</code> 与模板同步。</li>
+      </ol>
+      <div class="note">
+        <strong>识别噪声</strong>：demo 全量 diff 里常见 11~13 处 <code>opacity</code> 差异来自 CSS 动画采样时刻不同；偶尔 1~2 处 <code>backgroundImage</code> 差异来自外链懒加载图片 URL 抖动。这两类都不是改动引起的。
+      </div>
+    </section>
+
+    <section id="pitfalls">
+      <h2>十二、踩坑与经验</h2>
+      <table>
+        <thead><tr><th>坑</th><th>现象</th><th>处理</th></tr></thead>
+        <tbody>
+          <tr><td>demo 自带 <code>cost</code></td><td>92ms vs 209ms，看起来差 2.3×</td><td>配置不同 + dev bundle + 单次启动；改用受控对比</td></tr>
+          <tr><td><code>getCoords</code> 缓存实验</td><td>命中 0 次、结果不可用</td><td>coords 值几乎不重复，且字符串替换把 <code>return</code> 改坏了；改用「短路 <code>to()</code>」归因</td></tr>
+          <tr><td>共享实例污染</td><td><code>mixOpaqueBgColor</code> 写 <code>mixed.alpha = 1</code></td><td>缓存不可变快照 + 每次构造新实例</td></tr>
+          <tr><td>TS 类型</td><td><code>Coords</code> 是三元组、<code>alpha</code> 可 <code>null</code>、<code>slice()</code> 丢元组长度</td><td>快照类型显式声明三元组，用 <code>const [c0,c1,c2] = cached.coords</code> 重建</td></tr>
+          <tr><td>heap 测量被 GC 干扰</td><td>基线 5121KB → 1953KB，算出「负内存」</td><td>预热 V8 堆 + 三点法（<code>h1 − h2</code>）</td></tr>
+          <tr><td>缓存填不进去</td><td>暴露后 <code>size = 0</code></td><td><code>getDmBgColor</code> 在 <code>config.hasInit = false</code> 时直接 <code>return null</code>；先 <code>run()</code>/<code>init()</code></td></tr>
+          <tr><td>es5 编译形态</td><td>class 字段编译成 <code>_defineProperty(this, "store", new Map())</code></td><td>注入副本打点时锚点要按编译后写法找，不能用源码</td></tr>
+          <tr><td><code>addInitScript</code> + <code>setContent</code></td><td>注入的全局标记不生效</td><td>直接在页面 <code>evaluate</code> 里 patch 全局函数</td></tr>
+          <tr><td>注入脚本行号偏移</td><td>多组插入导致日志行号累积错位</td><td>按全局行号倒序插入，或每处独立替换</td></tr>
+          <tr><td>LFU 反而不如 FIFO</td><td>同为 256 项，LFU 命中率 87.4% &lt; FIFO 90.0%</td><td>1,432 次淘汰里 1,337 次淘汰的是 0 命中新项：新项来不及被复用就被下一个新项挤掉；本项目色值「顺序出现、短期复用」，FIFO 更贴合。因此最终回退 FIFO，见 §10.4</td></tr>
+          <tr><td><code>git commit -F -</code> heredoc</td><td>命令返回 0 但没创建提交</td><td>改用 message 文件 <code>-F /tmp/.../msg.txt</code></td></tr>
+          <tr><td><code>grep -c</code> 零匹配</td><td>退出码 1 中断后续命令链</td><td>用 <code>(grep ... || echo ...)</code> 包住</td></tr>
+        </tbody>
+      </table>
+      <p>方法论上最有用的一条：<strong>先用 git 历史产物做纵向对比定位「哪次提交变慢」，再用注入副本短路实验量化「哪段代码贵」</strong>，比直接读代码猜要快得多，也避免了把业务改动误当成性能回归。</p>
+    </section>
+
+    <section id="state">
+      <h2>十三、提交与工作区状态</h2>
+      <table>
+        <thead><tr><th>提交</th><th>内容</th></tr></thead>
+        <tbody>
+          <tr><td><code>aad3c67</code></td><td>release v2.0.0（JS→TS 大重构 + 换 <code>colorjs.io</code>）—— 性能跃迁点</td></tr>
+          <tr><td><code>18f5761</code> / <code>908d1d4</code> / <code>60992ad</code> / <code>9a32744</code></td><td>后续重构与 border-image fill / JND / cssText 正则等改动，性能持平</td></tr>
+          <tr><td><strong><code>d6c0f7c</code></strong></td><td><strong>优化 A</strong>：<code>getCoords</code> 同空间快路径（3 files，+13/−5）</td></tr>
+          <tr><td><strong><code>ea9351e</code></strong></td><td><strong>优化 B + #2/#3 + 文档</strong>：<code>ColorParser</code> 安全缓存、<code>parseColorName</code> 与异空间 <code>to()</code> 缓存、抽出 <code>src/modules/cache.ts</code>、新增本文档；<code>color-name ^2.1.1</code> / <code>object.hasown ^1.1.5</code></td></tr>
+          <tr><td><strong><code>cf4cd5b</code></strong></td><td>缓存策略最终态（256 FIFO、类名 <code>Cache</code>）+ <strong>#4 方案 A</strong>（合并 <code>_inheritNodes</code> 循环内重复 <code>mixColors</code>，调用 −48.6%、run −3.9ms）+ 文档 §10.4 / §10.5 / §10.6</td></tr>
+          <tr><td>本次未提交</td><td>新增 <code>clearCache()</code> 对外 API + <code>d.ts</code> 声明 + 文档 §3.6 / §10.7 / §13、<code>architecture.html</code> API 表</td></tr>
+        </tbody>
+      </table>
+      <p>2026-11-25 各次提交纳入的文件，<code>skills/</code> 按惯例排除：</p>
+      <pre><code> M src/modules/sdk.ts        # #4：循环外算一次 inheritedColor
+ M src/modules/cache.ts      # 类名 Cache、FIFO 淘汰
+ M src/modules/color.ts      # Cache 引用、CACHE_MAX_SIZE = 256
+ M dist/darkmode.js          # dev 产物
+ M dist/darkmode.min.js      # prod 产物
+ M docs/ai/performance-optimization.html  # 本文档
+?? skills/                  # 排除，历次提交均未纳入</code></pre>
+      <p>分支 <code>ts-refactor</code>，<strong>只 commit、未 push</strong>。</p>
+    </section>
+
+    <section id="scripts">
+      <h2>十四、复现实验脚本清单</h2>
+      <p>全部位于临时目录 <code>/tmp/dm-case2/</code>（<strong>不入库、重启可能丢失</strong>），此处留名以便按方法重写：</p>
+      <table>
+        <thead><tr><th>脚本</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td><code>cmp_full.js</code></td><td>全量 computed 属性 diff（改前 vs 改后 bundle）</td></tr>
+          <tr><td><code>bench_online.js</code></td><td>受控基线：online / dev / prod min，5 次中位数 + CSS/expando 计数</td></tr>
+          <tr><td><code>bench_scale.js</code></td><td>按 case 数缩放的耗时曲线</td></tr>
+          <tr><td><code>bench_history.js</code></td><td>git 历史各提交 min 产物纵向对比</td></tr>
+          <tr><td><code>bench_attrib.js</code></td><td><code>getBoundingClientRect</code> / computed / CSS / expando 宏观计数</td></tr>
+          <tr><td><code>probe_colorparser.py</code> + <code>probe_cp_count.js</code></td><td>两版 <code>ColorParser</code> 调用次数</td></tr>
+          <tr><td><code>bench_color_micro.js</code></td><td>颜色 API 微基准（µs/次）</td></tr>
+          <tr><td><code>probe_to_calls.py</code></td><td>颜色转换各函数调用次数</td></tr>
+          <tr><td><code>exp_getcoords_short.js</code></td><td>短路 <code>getCoords</code> 的 <code>to()</code> 归因实验</td></tr>
+          <tr><td><code>probe_space_hit.py</code></td><td>同空间命中率打点</td></tr>
+          <tr><td><code>verify_fastpath.js</code> / <code>bench_fastpath.js</code></td><td>优化 A 正确性与收益</td></tr>
+          <tr><td><code>bench_remaining.js</code> / <code>bench_safe_cache.js</code></td><td>优化 A 后剩余热点的收益上限</td></tr>
+          <tr><td><code>verify_cpcache.js</code> / <code>verify_cache_bound.js</code> / <code>verify_cache_bound2.js</code></td><td>优化 B 正确性、上限、reset</td></tr>
+          <tr><td><code>measure_memory.js</code> / <code>measure_memory2.js</code> / <code>measure_cache_final.js</code></td><td>CDP heap 测量（含三点法）</td></tr>
+          <tr><td><code>verify_cache_extract.js</code></td><td><code>cache.ts</code> 抽取前后等价性</td></tr>
+          <tr><td><code>verify_slice_variants.js</code></td><td>border-image 10 种写法回归（更早阶段引入，本轮沿用）</td></tr>
+        </tbody>
+      </table>
+      <p>文章回归报告在 <code>/tmp/dm-*/report.json</code>（<code>/tmp/dm-fastpath-final</code>、<code>/tmp/dm-cpcache-final</code>、<code>/tmp/dm-cache-extract-final</code> 等）。</p>
+    </section>
+
+    <section id="summary">
+      <h2>十五、一句话总结</h2>
+      <div class="ok">
+        性能差距来自 <strong>v2.0.0 换 <code>colorjs.io</code> 后单次颜色操作贵 13×、调用次数又放大 3~54 倍</strong>，与近期业务改动无关；通过「同空间绕开 <code>to()</code>」+「字符串色值安全缓存」两处热路径优化，全量 demo <code>run</code> 从 <span class="num">~297ms 降到 ~203ms（−31%）</span>，真实文章量级省 <span class="num">4~13ms</span>，正确性零差异，内存净增上限 <span class="num">80KB</span> 且端到端 heap 反而下降。
+      </div>
+    </section>
+
+    <footer>
+      AI 记录于 2026-11-23 · 数据来自 Playwright + Chromium 实测，环境相关数值跨机器会有波动 · 逻辑与常量以当前源码为准
+    </footer>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "outDir": "./dist/",
+    "noImplicitAny": true,
+    "module": "es6",
+    // tsc 仅做类型检查（noEmit）；ES5 产物由 Babel preset-env(targets: ie 11) 生成
+    "target": "es2015",
+    "allowJs": true,
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "sourceMap": true
+  }
+}
