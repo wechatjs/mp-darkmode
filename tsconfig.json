@@ -8,6 +8,8 @@
     "allowJs": true,
     "moduleResolution": "bundler",
     "strict": true,
+    // 依赖包自带的 d.ts 可能与本仓库的全局声明重名，跳过库声明检查
+    "skipLibCheck": true,
     "noEmit": true,
     "sourceMap": true
   }

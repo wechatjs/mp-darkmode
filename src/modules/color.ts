@@ -199,7 +199,11 @@ export const colorToCssString = (color: ColorInstance): string => {
 // 当前使用场景（config 里的默认色）透明度恒为 1，因此实际输出与旧实现一致
 export const colorToHex = (color: ColorInstance): string => {
   const [r, g, b, a] = getRgbArray(color);
-  const hex = (value: number) => Math.round(value).toString(16).padStart(2, '0');
+  // 不用 padStart：ES5 产物要在老 webview 里跑，避免依赖 ES2017 的 String 原型方法
+  const hex = (value: number) => {
+    const str = Math.round(value).toString(16);
+    return str.length < 2 ? `0${str}` : str;
+  };
   const rgbHex = `${hex(r)}${hex(g)}${hex(b)}`;
 
   return `#${a >= 1 ? rgbHex : `${rgbHex}${hex(a * 255)}`}`.toUpperCase();

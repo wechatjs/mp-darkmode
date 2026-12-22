@@ -17342,8 +17342,10 @@ var colorToHex = function colorToHex(color) {
     g = _getRgbArray6[1],
     b = _getRgbArray6[2],
     a = _getRgbArray6[3];
+  // 不用 padStart：ES5 产物要在老 webview 里跑，避免依赖 ES2017 的 String 原型方法
   var hex = function hex(value) {
-    return Math.round(value).toString(16).padStart(2, '0');
+    var str = Math.round(value).toString(16);
+    return str.length < 2 ? "0".concat(str) : str;
   };
   var rgbHex = "".concat(hex(r)).concat(hex(g)).concat(hex(b));
   return "#".concat(a >= 1 ? rgbHex : "".concat(rgbHex).concat(hex(a * 255))).toUpperCase();
